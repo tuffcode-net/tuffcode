@@ -1,6 +1,8 @@
 import type { Project, Thread } from '@tuffcode/contracts';
+import { Layers } from 'lucide-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useRef } from 'react';
+import type { SubagentChild } from '../../store/app-store';
 import { DeviceGroupHeader } from './DeviceGroupHeader';
 import { ProjectGroupHeader } from './ProjectGroupHeader';
 import { ChildThreadRow, ThreadRow } from './ThreadRow';
@@ -18,6 +20,7 @@ export interface SidebarItemActions {
   onSelectThread: (threadId: string) => void;
   onOpenThread: (thread: Thread) => void;
   onOpenChild: (thread: Thread, parentId: string) => void;
+  onOpenSubagent: (child: SubagentChild) => void;
   onRenameThread: (thread: Thread) => void;
   onDeleteThread: (thread: Thread) => void;
   onToggleProject: (projectId: string) => void;
@@ -130,6 +133,22 @@ function SidebarItemView({ item, actions }: { item: SidebarItem; actions: Sideba
           selected={item.thread.id === actions.activeThreadId}
           onOpen={actions.onOpenChild}
         />
+      );
+    case 'subagent-group':
+      return (
+        <button
+          type="button"
+          data-testid="sidebar-subagent-group"
+          data-thread-id={item.parentId}
+          onClick={() => {
+            const first = item.children[0];
+            if (first !== undefined) actions.onOpenSubagent(first);
+          }}
+          className="flex h-8 w-full items-center gap-2 rounded-md px-2 pl-6 text-left text-xs text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+        >
+          <Layers aria-hidden="true" strokeWidth={1.75} className="size-3.5 shrink-0" />
+          <span>{item.children.length} subagents</span>
+        </button>
       );
     case 'empty':
       return (

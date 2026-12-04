@@ -1,6 +1,7 @@
 import type { Project, SubagentType, Thread } from '@tuffcode/contracts';
+import type { SubagentChild } from '../../store/app-store';
 import type { DeviceEntry } from '../../store/device-registry';
-import { SUBAGENT_TYPES, SUBAGENT_TYPE_LABEL } from '../subagents/subagent-model';
+import { isLiveSubagentStatus, SUBAGENT_TYPES, SUBAGENT_TYPE_LABEL } from '../subagents/subagent-model';
 
 /** A project plus the threads that belong to it, newest first. */
 export interface ProjectThreadGroup {
@@ -117,6 +118,8 @@ export function buildDeviceSidebarItems(
   deviceGroups: readonly DeviceThreadGroup[],
   activeDeviceId: string | null,
   isCollapsed: (deviceId: string, projectId: string) => boolean,
+  subagents: readonly SubagentChild[] = [],
+  activeThreadId: string | null = null,
 ): SidebarItem[] {
   const showDeviceRows = deviceGroups.length > 1;
   const selected = activeDeviceId ?? deviceGroups[0]?.device.id ?? null;
@@ -139,7 +142,12 @@ export function buildDeviceSidebarItems(
       continue;
     }
     items.push(
-      ...buildSidebarItems(entry.groups, (projectId) => isCollapsed(entry.device.id, projectId)),
+      ...buildSidebarItems(
+        entry.groups,
+        (projectId) => isCollapsed(entry.device.id, projectId),
+        subagents,
+        activeThreadId,
+      ),
     );
   }
   return items;
@@ -151,6 +159,7 @@ export type SidebarItem =
   | { kind: 'project'; project: Project; threadCount: number; collapsed: boolean }
   | { kind: 'thread'; thread: Thread }
   | { kind: 'child'; thread: Thread; parentId: string; depth: number }
+  | { kind: 'subagent-group'; parentId: string; children: readonly SubagentChild[] }
   | { kind: 'empty'; projectId: string }
   | { kind: 'device-empty'; deviceId: string };
 
@@ -165,6 +174,8 @@ export const MAX_CHILD_DEPTH = 3;
 export function buildSidebarItems(
   groups: readonly ProjectThreadGroup[],
   isCollapsed: (projectId: string) => boolean,
+  subagents: readonly SubagentChild[] = [],
+  activeThreadId: string | null = null,
 ): SidebarItem[] {
   const items: SidebarItem[] = [];
   for (const group of groups) {
@@ -193,7 +204,7 @@ export function buildSidebarItems(
 
     for (const thread of roots) {
       items.push({ kind: 'thread', thread });
-      appendChildItems(items, childrenByParent, thread.id, 1);
+      appendChildItems(items, childrenByParent, thread.id, 1, subagents, activeThreadId);
     }
   }
   return items;
@@ -205,13 +216,40 @@ function appendChildItems(
   childrenByParent: ReadonlyMap<string, readonly Thread[]>,
   parentId: string,
   depth: number,
+  subagents: readonly SubagentChild[],
+  activeThreadId: string | null,
 ): void {
   const children = childrenByParent.get(parentId);
   if (children === undefined) return;
   const nested = Math.min(depth, MAX_CHILD_DEPTH);
+  const subagentsByChildThreadId = new Map(
+    subagents
+      .filter((child) => child.childThreadId !== null)
+      .map((child) => [child.childThreadId as string, child]),
+  );
+  const subagentChildren = subagents.filter(
+    (child) => child.threadId === parentId && child.childThreadId !== null,
+  );
+  let subagentGroupAdded = false;
   for (const child of children.toSorted(compareChildren)) {
-    items.push({ kind: 'child', thread: child, parentId, depth: nested });
-    appendChildItems(items, childrenByParent, child.id, depth + 1);
+    const subagent = subagentsByChildThreadId.get(child.id);
+    if (subagent !== undefined) {
+      if (parentId === activeThreadId) {
+        if (!subagentGroupAdded) {
+          items.push({
+            kind: 'subagent-group',
+            parentId,
+            children: subagentChildren,
+          });
+          subagentGroupAdded = true;
+        }
+      } else if (isLiveSubagentStatus(subagent.status)) {
+        items.push({ kind: 'child', thread: child, parentId, depth: nested });
+      }
+    } else {
+      items.push({ kind: 'child', thread: child, parentId, depth: nested });
+    }
+    appendChildItems(items, childrenByParent, child.id, depth + 1, subagents, activeThreadId);
   }
 }
 
@@ -232,6 +270,8 @@ export function sidebarItemKey(item: SidebarItem): string {
       return `thread:${item.thread.id}`;
     case 'child':
       return `child:${item.thread.id}`;
+    case 'subagent-group':
+      return `subagent-group:${item.parentId}`;
     case 'empty':
       return `empty:${item.projectId}`;
     case 'device-empty':
@@ -245,6 +285,7 @@ export const SIDEBAR_ITEM_HEIGHT: Record<SidebarItem['kind'], number> = {
   project: 32,
   thread: 48,
   child: 44,
+  'subagent-group': 32,
   empty: 32,
   'device-empty': 32,
 };

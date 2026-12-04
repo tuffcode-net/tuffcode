@@ -1,4 +1,5 @@
 import type { Project, Thread } from '@tuffcode/contracts';
+import type { SubagentChild } from '../../store/app-store';
 import { describe, expect, it } from 'vitest';
 import type { DeviceEntry } from '../../store/device-registry';
 import {
@@ -60,6 +61,25 @@ function makeThread(
 
 function group(project: Project, threads: Thread[]): ProjectThreadGroup {
   return { project, threads };
+}
+
+function makeSubagent(overrides: Partial<SubagentChild> & Pick<SubagentChild, 'childId' | 'threadId' | 'childThreadId'>): SubagentChild {
+  return {
+    type: 'worker',
+    model: 'model-1',
+    status: 'done',
+    task: 'Task',
+    summary: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    startedAt: '2026-01-01T00:00:00.000Z',
+    finishedAt: '2026-01-01T00:01:00.000Z',
+    events: [],
+    nextSeq: 1,
+    closedAt: null,
+    messages: [],
+    awaitingReopen: false,
+    ...overrides,
+  };
 }
 
 function makeDevice(input: {
@@ -356,10 +376,62 @@ describe('buildSidebarItems', () => {
       project: 32,
       thread: 48,
       child: 44,
+      'subagent-group': 32,
       empty: 32,
       'device-empty': 32,
     });
     expect(items.map(sidebarItemHeight)).toEqual([32, 48, 44]);
+  });
+
+  it('shows settled subagents only under the active thread', () => {
+    const active = makeThread({ id: 'active', projectId: 'p1', title: 'Active' });
+    const other = makeThread({ id: 'other', projectId: 'p1', title: 'Other' });
+    const activeChild = makeThread({
+      id: 'active-child',
+      projectId: 'p1',
+      title: 'Subagent worker active',
+      parentThreadId: 'active',
+    });
+    const otherChild = makeThread({
+      id: 'other-child',
+      projectId: 'p1',
+      title: 'Subagent worker other',
+      parentThreadId: 'other',
+    });
+    const items = buildSidebarItems(
+      [group(alpha, [active, activeChild, other, otherChild])],
+      () => false,
+      [
+        makeSubagent({ childId: 'a', threadId: 'active', childThreadId: 'active-child' }),
+        makeSubagent({ childId: 'b', threadId: 'other', childThreadId: 'other-child' }),
+      ],
+      'active',
+    );
+
+    expect(items.map(sidebarItemKey)).toEqual([
+      'project:p1',
+      'thread:active',
+      'subagent-group:active',
+      'thread:other',
+    ]);
+  });
+
+  it('keeps a live subagent row visible under an inactive thread', () => {
+    const root = makeThread({ id: 'root', projectId: 'p1', title: 'Root' });
+    const child = makeThread({
+      id: 'child',
+      projectId: 'p1',
+      title: 'Subagent worker child',
+      parentThreadId: 'root',
+    });
+    const items = buildSidebarItems(
+      [group(alpha, [root, child])],
+      () => false,
+      [makeSubagent({ childId: 'child-agent', threadId: 'root', childThreadId: 'child', status: 'running' })],
+      'another-thread',
+    );
+
+    expect(items.map(sidebarItemKey)).toEqual(['project:p1', 'thread:root', 'child:child']);
   });
 
   it('nests a council child under its goal thread', () => {

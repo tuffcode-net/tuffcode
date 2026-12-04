@@ -3,9 +3,10 @@ import type { Project, SubagentView, Thread } from '@tuffcode/contracts';
 import { Badge, Button, Kbd, cn } from '@tuffcode/ui';
 import { FolderPlus, Inbox, Plug, Plus, Search, type LucideIcon } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useAddProject } from '../../hooks/use-add-project';
 import { useRpc } from '../../rpc/rpc-context';
-import { useAppStore } from '../../store/app-store';
+import { useAppStore, type SubagentChild } from '../../store/app-store';
 import { localDeviceId, selectProjects, selectThreads } from '../../store/device-registry';
 import { attentionCount } from '../inbox/inbox-model';
 import { useInbox } from '../inbox/use-inbox';
@@ -37,6 +38,7 @@ export function Sidebar({ phone = false }: { phone?: boolean }) {
   const setActiveThread = useAppStore((state) => state.setActiveThread);
   const setActiveDevice = useAppStore((state) => state.setActiveDevice);
   const openSubagent = useAppStore((state) => state.openSubagent);
+  const subagents = useAppStore(useShallow((state) => Object.values(state.subagents)));
 
   const rpc = useRpc();
   const navigate = useNavigate();
@@ -69,8 +71,8 @@ export function Sidebar({ phone = false }: { phone?: boolean }) {
     [collapsed, collapseKeyFor],
   );
   const items = useMemo(
-    () => buildDeviceSidebarItems(deviceGroups, activeDeviceId, isCollapsed),
-    [deviceGroups, activeDeviceId, isCollapsed],
+    () => buildDeviceSidebarItems(deviceGroups, activeDeviceId, isCollapsed, subagents, activeThreadId),
+    [deviceGroups, activeDeviceId, isCollapsed, subagents, activeThreadId],
   );
   // The virtualizer positions rows from the desktop row heights, so the phone
   // drawer renders the whole list instead of misplacing taller rows.
@@ -174,6 +176,15 @@ export function Sidebar({ phone = false }: { phone?: boolean }) {
     [navigate, openSubagent, setActiveThread],
   );
 
+  const handleOpenSubagent = useCallback(
+    (child: SubagentChild) => {
+      const thread = child.childThreadId === null ? undefined : threadsById[child.childThreadId];
+      if (thread === undefined) return;
+      handleOpenChild(thread, child.threadId);
+    },
+    [handleOpenChild, threadsById],
+  );
+
   const handleNewThread = useCallback(
     (projectId: string) => openNewThread(projectId),
     [openNewThread],
@@ -199,6 +210,7 @@ export function Sidebar({ phone = false }: { phone?: boolean }) {
       onSelectThread: handleSelectThread,
       onOpenThread: handleOpenThread,
       onOpenChild: handleOpenChild,
+      onOpenSubagent: handleOpenSubagent,
       onRenameThread: requestThreadRename,
       onDeleteThread: requestThreadDelete,
       onToggleProject: handleToggleProject,
@@ -210,6 +222,7 @@ export function Sidebar({ phone = false }: { phone?: boolean }) {
       activeThreadId,
       handleNewThread,
       handleOpenChild,
+      handleOpenSubagent,
       handleOpenThread,
       handleRemoveProject,
       handleSelectThread,
