@@ -51,8 +51,14 @@ describe('skills', () => {
     writeSkill(join(ctx.env.home, 'skills'), 'lint', 'lint', 'Lint the repo', 'lint body');
 
     const skills = discoverSkills(project);
-    expect(skills.map((skill) => skill.name)).toEqual(['edit-tuffcode', 'deploy', 'lint']);
-    expect(skills[0]).toMatchObject({
+    // System skills lead every list, sorted by name: browser-automation, edit-tuffcode.
+    expect(skills.map((skill) => skill.name)).toEqual([
+      'browser-automation',
+      'edit-tuffcode',
+      'deploy',
+      'lint',
+    ]);
+    expect(skills.find((skill) => skill.name === 'edit-tuffcode')).toMatchObject({
       name: 'edit-tuffcode',
       source: 'system',
       path: 'system:edit-tuffcode',
@@ -114,7 +120,11 @@ describe('skills', () => {
 
     const warnings: string[] = [];
     const skills = discoverSkills(project, { onWarning: (message) => warnings.push(message) });
-    expect(skills.map((skill) => skill.name)).toEqual(['edit-tuffcode', 'good']);
+    expect(skills.map((skill) => skill.name)).toEqual([
+      'browser-automation',
+      'edit-tuffcode',
+      'good',
+    ]);
     expect(warnings).toHaveLength(2);
     expect(warnings.join('\n')).toContain('no frontmatter');
     expect(warnings.join('\n')).toContain('name and description required');
@@ -151,10 +161,11 @@ describe('skills', () => {
       path: join(added.path, '.tuffcode', 'skills', 'deploy', 'SKILL.md'),
     });
     expect(JSON.stringify(result)).not.toContain('not listed');
+    // System skills lead the list; the first of them is browser-automation by name.
     expect(result[0]).toMatchObject({
-      name: 'edit-tuffcode',
+      name: 'browser-automation',
       source: 'system',
-      path: 'system:edit-tuffcode',
+      path: 'system:browser-automation',
       body: '',
     });
     expect(() => handler({ projectId: 'prj_missing' })).toThrow('project not found');

@@ -344,6 +344,57 @@ describe('prompt planning', () => {
     expect(withTool.assembly.systemPrompt).toContain('`config` tool');
   });
 
+  it('gates the browser-automation body on the turn offering the browser tool', () => {
+    const ctx = setup();
+    const thread = ctx.repos.threads.get('thr_p');
+    const project = ctx.repos.projects.get('prj_p');
+    if (thread === undefined || project === undefined) throw new Error('fixture is incomplete');
+    const message = 'open localhost:5173 and fill the login form';
+    const settings = ctx.repos.settings.get();
+    const tools = {
+      subagent: true,
+      extra: true,
+      todo: true,
+      skill: true,
+      webFetch: true,
+      webSearch: true,
+      mcp: true,
+    };
+
+    const without = planPrompt(ctx.repos, {
+      thread,
+      project,
+      message,
+      settings,
+      toolOptions: { ...tools, browser: false },
+    });
+    // Without the tool, neither the body nor the available-skills line can appear.
+    expect(without.assembly.systemPrompt).not.toContain('### Skill: browser-automation');
+    expect(without.assembly.systemPrompt).not.toContain('- browser-automation:');
+    expect(without.assembly.systemPrompt).not.toContain('Drive the built-in browser');
+
+    const withTool = planPrompt(ctx.repos, {
+      thread,
+      project,
+      message,
+      settings,
+      toolOptions: { ...tools, browser: true },
+    });
+    expect(withTool.assembly.systemPrompt).toContain('### Skill: browser-automation');
+    expect(withTool.assembly.systemPrompt).toContain('Drive the built-in browser');
+
+    // An ordinary message lists the skill instead of injecting it.
+    const ordinary = planPrompt(ctx.repos, {
+      thread,
+      project,
+      message: 'refactor the parser in src/parse.ts',
+      settings,
+      toolOptions: { ...tools, browser: true },
+    });
+    expect(ordinary.assembly.systemPrompt).not.toContain('### Skill: browser-automation');
+    expect(ordinary.assembly.systemPrompt).toContain('- browser-automation:');
+  });
+
   it('previews the cached session tools, not just the policy', () => {
     const ctx = setup();
     const message = 'add this MCP server with this token';

@@ -30,7 +30,12 @@ import {
   renderSkillSections,
 } from '../skills/inject.js';
 import { pluginSkillRoots } from '../skills/roots.js';
-import { SELF_CONFIG_SKILL, matchesSelfConfigIntent } from '../skills/system.js';
+import {
+  BROWSER_AUTOMATION_SKILL,
+  SELF_CONFIG_SKILL,
+  matchesBrowserAutomationIntent,
+  matchesSelfConfigIntent,
+} from '../skills/system.js';
 import { loadProjectRules } from './rules.js';
 import { subagentChildFor } from '../runner/turn-options.js';
 
@@ -132,7 +137,14 @@ function planSkills(
     // The self-config skill tells the model to route every change through the config
     // tool. Without that tool the body is an instruction it cannot follow, so the skill
     // is neither injected nor listed for this turn.
-    const discovered = configTool ? all : all.filter((skill) => skill.name !== SELF_CONFIG_SKILL);
+    // The browser body is an instruction the model can only follow when the turn offers
+    // the browser tool, so it is absent from both the injection and the list otherwise.
+    const browserTool = toolOptions === undefined || toolOptions.browser;
+    const discovered = all.filter(
+      (skill) =>
+        (configTool || skill.name !== SELF_CONFIG_SKILL) &&
+        (browserTool || skill.name !== BROWSER_AUTOMATION_SKILL),
+    );
     if (discovered.length === 0) return { skills: '', availableSkills: '', unknown: [] };
     const roots = skillRoots(projectPath, plugins);
     const readBody = (skill: { path: string }): string => readSkillBody(skill.path, roots);
@@ -146,6 +158,25 @@ function planSkills(
       !sections.some((section) => section.name === SELF_CONFIG_SKILL)
     ) {
       const skill = discovered.find((candidate) => candidate.name === SELF_CONFIG_SKILL);
+      if (skill !== undefined) {
+        const body = readBody(skill).trim();
+        const used = sections.reduce((sum, section) => sum + estimateTokens(section.body), 0);
+        if (used + estimateTokens(body) <= SKILL_BODY_TOKEN_BUDGET) {
+          sections.push({ name: skill.name, body });
+        } else {
+          expansion.skipped.push(skill.name);
+        }
+      }
+    }
+    // A request that asks to drive the browser loads the automation body for this turn,
+    // so the model starts from the snapshot, approval and blocked-site rules rather than
+    // discovering them by failed actions.
+    if (
+      browserTool &&
+      matchesBrowserAutomationIntent(message) &&
+      !sections.some((section) => section.name === BROWSER_AUTOMATION_SKILL)
+    ) {
+      const skill = discovered.find((candidate) => candidate.name === BROWSER_AUTOMATION_SKILL);
       if (skill !== undefined) {
         const body = readBody(skill).trim();
         const used = sections.reduce((sum, section) => sum + estimateTokens(section.body), 0);

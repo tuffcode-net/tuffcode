@@ -247,9 +247,15 @@ const EXTRA_TOOL_ACTIONS: Record<ExtraToolName, readonly string[]> = {
     'console',
     'requests',
     'url',
+    'screenshot',
     'navigate',
+    'wait',
     'click',
+    'doubleClick',
+    'rightClick',
+    'hover',
     'type',
+    'select',
     'scroll',
     'press',
   ],
@@ -296,10 +302,19 @@ export function classifyExtraTool(
   const action = typeof args.action === 'string' ? args.action.trim() : '';
   if (name === 'browser') {
     if (!EXTRA_TOOL_ACTIONS.browser.includes(action)) return 'deny';
-    // Reading the page changes nothing, so no mode asks.
-    if (action === 'snapshot' || action === 'console' || action === 'requests' || action === 'url') {
+    // Reading the page changes nothing, so no mode asks. A screenshot is also a read:
+    // it captures the page the user is already looking at and never leaves the turn.
+    if (
+      action === 'snapshot' ||
+      action === 'console' ||
+      action === 'requests' ||
+      action === 'url' ||
+      action === 'screenshot'
+    ) {
       return 'allow';
     }
+    // A wait only observes the page it was already allowed to open.
+    if (action === 'wait') return 'allow';
     if (action === 'navigate') {
       if (mode === 'read-only') return 'deny';
       return mode === 'full-auto' ? 'allow' : 'approve';
@@ -1372,6 +1387,7 @@ async function extraTool(
       output: capOutput(result.output),
       isError: result.isError,
       ...(result.retryable === true ? { retryable: true } : {}),
+      ...(result.images === undefined ? {} : { images: result.images }),
     };
   } catch (error) {
     return fail(errorMessage(error));

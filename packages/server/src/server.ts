@@ -7,6 +7,7 @@ import { dirname, resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   DEFAULT_REMOTE_SETTINGS,
+  browserRefRegistry,
   remoteListenerChanged,
   type RemoteSettings,
   type ServerEvent,
@@ -37,6 +38,7 @@ import {
 import { searchMemory } from './brain/search.js';
 import { createBrainStore } from './brain/store.js';
 import { createBrowserBridge, type Browser } from './browser/bridge.js';
+import { decideBrowserOrigin } from './browser/policy.js';
 import { createRunningBudget } from './budget.js';
 import { createCommandHandlers } from './commands/handlers.js';
 import { recoverOrphanedGoals } from './council/recover.js';
@@ -58,11 +60,7 @@ import { TerminalService } from './pty/service.js';
 import { createRpcHandlers, type RpcHandlers } from './rpc.js';
 import { createRunner, type Runner } from './runner/runner.js';
 import { SECRETS_BACKEND_ENV_VAR, envSecretsSelected } from '@tuffcode/contracts';
-import {
-  createSecretBridge,
-  type SecretPort,
-  type Secrets,
-} from './secrets/bridge.js';
+import { createSecretBridge, type SecretPort, type Secrets } from './secrets/bridge.js';
 import { createSkillHandlers } from './skills/handlers.js';
 import { createSubagents } from './subagents/service.js';
 import { backfillTitles } from './titles.js';
@@ -396,19 +394,113 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
       if (result.method !== 'read') throw new Error('the browser read failed');
       return result.data;
     },
-    browserNavigate: async (url) => {
-      const result = await browser.call({ method: 'navigate', url });
+    browserNavigate: async (input) => {
+      // The origin rule is mode aware, so it is decided here where the thread's mode is
+      // known: a public origin always allows, a private one needs an approval unless the
+      // user already granted one, and read-only refuses it outright. The desktop view
+      // cannot make this call (it never sees the mode), so an allowed navigation carries
+      // `approved` and is not asked a second time.
+      const settings = repos.settings.get();
+      const decision = await decideBrowserOrigin({
+        url: input.url,
+        mode: input.mode,
+        userInitiated: false,
+        settings: settings.browser,
+      });
+      if (decision === 'deny') {
+        throw new Error(
+          `the browser origin policy refuses ${input.url}: ${
+            input.mode === 'read-only'
+              ? 'a read-only turn cannot open a private network address'
+              : 'the origin is on the deny list'
+          }`,
+        );
+      }
+      if (decision === 'approve') {
+        // The card lives on the pane, so this call is still attempted: the desktop view
+        // raises the card and refuses the navigation. The outcome decides what the model
+        // reads, because telling it "approval required" after a page loaded would be a lie.
+        let probeError: unknown = null;
+        const attempted = await browser
+          .call({ method: 'navigate', url: input.url })
+          .catch((error: unknown) => {
+            probeError = error;
+            return null;
+          });
+        if (attempted !== null && attempted.method === 'navigate') {
+          return {
+            url: attempted.url,
+            title: attempted.title,
+          };
+        }
+        if (browser.isTakenOver()) {
+          throw new Error(
+            'the user has taken over the browser; wait for them to release it before navigating',
+          );
+        }
+        // Only the desktop's own approval refusal is reported as a pending card. Any
+        // other failure (a denied origin the server has not seen yet, a load error)
+        // is reported as itself, so the model does not wait on a card nobody raised.
+        const probeReason = probeError instanceof Error ? probeError.message : 'navigation failed';
+        if (!probeReason.startsWith('approval required')) {
+          throw new Error(`browser navigation to ${input.url} failed: ${probeReason}`);
+        }
+        throw new Error(
+          `approval required for ${input.url}: the Browser pane has a private address ` +
+            'card waiting. Open the pane and wait for the user to allow it, then retry; or add the origin in Settings > ' +
+            'Capabilities to allow it for this session.',
+        );
+      }
+      const result = await browser.call({ method: 'navigate', url: input.url, approved: true });
       if (result.method !== 'navigate') throw new Error('the browser navigation failed');
       return { url: result.url, title: result.title };
     },
     browserAct: async (input) => {
-      const result = await browser.call({ method: 'act', ...input });
+      // Identity and risk grading come from the snapshot registry, never from the
+      // model: the desktop re-resolves the exact backend node and refuses when its
+      // live risk flags no longer match what the classifier approved.
+      const entry = browserRefRegistry.entry(input.ref);
+      const result = await browser.call({
+        method: 'act',
+        action: input.action,
+        ref: input.ref,
+        role: input.role,
+        name: input.name,
+        ...(input.text === undefined ? {} : { text: input.text }),
+        ...(input.key === undefined ? {} : { key: input.key }),
+        ...(input.replace === undefined ? {} : { replace: input.replace }),
+        ...(entry === undefined
+          ? input.frameId === undefined
+            ? {}
+            : { frameId: input.frameId }
+          : {
+              ...(entry.backendId === undefined ? {} : { backendId: entry.backendId }),
+              ...(entry.frameId === undefined ? {} : { frameId: entry.frameId }),
+              expectedSubmit: entry.submit,
+              expectedPassword: entry.password,
+              expectedForm: entry.form,
+              expectedUnclassified: entry.unclassified === true,
+            }),
+      });
       if (result.method !== 'act') throw new Error('the browser action failed');
       return {
         action: result.action,
         ref: result.ref,
-        role: result.role,
-        name: result.name,
+        role: result.outcome.role ?? input.role,
+        name: result.outcome.name ?? input.name,
+        outcome: {
+          ok: result.outcome.ok,
+          ...(result.outcome.reason === undefined ? {} : { reason: result.outcome.reason }),
+        },
+      };
+    },
+    browserWait: async (input) => {
+      const result = await browser.call({ method: 'wait', ...input });
+      if (result.method !== 'wait') throw new Error('the browser wait failed');
+      return {
+        ok: result.outcome.ok,
+        ...(result.outcome.reason === undefined ? {} : { reason: result.outcome.reason }),
+        state: result.outcome.state,
       };
     },
     emit: (event) => bus.emit(event),
@@ -622,7 +714,11 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
     pruneResolvedRemoteWarnings(recentWarnings);
     const boundPort = remotePort ?? remote.port;
     const publicHost = publicHostname(remote.publicUrl);
-    if (process.platform === 'linux' && publicHost !== undefined && !publicHostIsLocal(publicHost)) {
+    if (
+      process.platform === 'linux' &&
+      publicHost !== undefined &&
+      !publicHostIsLocal(publicHost)
+    ) {
       emitWarning({
         code: 'remote-firewall-hint',
         message: `Remote access is listening on ${remote.bindHost}:${boundPort}, but ${publicHost} is not an address of this machine. If a phone cannot connect, ${firewallAllowHint(boundPort)}.`,

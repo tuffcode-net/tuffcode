@@ -25,14 +25,43 @@ export const BrowserStateSchema = z.object({
 });
 export type BrowserState = z.infer<typeof BrowserStateSchema>;
 
-/** The read-only page actions the browser tool uses. */
-export const BrowserReadActionSchema = z.enum(['snapshot', 'console', 'requests', 'url']);
+/** The page read actions the browser tool uses. */
+export const BrowserReadActionSchema = z.enum([
+  'snapshot',
+  'console',
+  'requests',
+  'url',
+  'screenshot',
+]);
 export type BrowserReadAction = z.infer<typeof BrowserReadActionSchema>;
+
+/** The accessibility states the model needs to decide what to do next. */
+export interface BrowserNodeState {
+  readonly disabled?: boolean;
+  readonly checked?: boolean;
+  readonly selected?: boolean;
+  readonly expanded?: boolean;
+  readonly pressed?: boolean;
+  readonly required?: boolean;
+  readonly readonly?: boolean;
+  readonly invalid?: boolean;
+  readonly focused?: boolean;
+  readonly busy?: boolean;
+  readonly modal?: boolean;
+}
 
 /** One element in the bounded outline; the ref is assigned by the server formatter. */
 export interface BrowserSnapshotNode {
   readonly role: string;
   readonly name: string;
+  /** Backend node id, kept for the registry so an action resolves this exact node. */
+  readonly backendId?: number;
+  /** The frame owning the node, when the protocol reported one. */
+  readonly frameId?: string;
+  /** The accessibility state, when any state property was present. */
+  readonly state?: BrowserNodeState;
+  /** The live field content, never present for a password field. */
+  readonly value?: string;
   /** A submit control, a credential field or anything inside a form. */
   readonly submit?: boolean;
   readonly password?: boolean;
@@ -57,6 +86,8 @@ export type BrowserReadData =
       readonly title: string;
       readonly nodes: readonly BrowserSnapshotNode[];
       readonly truncated: boolean;
+      /** True when the DOM flags could not be read, so every ref must grade risky. */
+      readonly unclassified?: boolean;
     }
   | {
       readonly action: 'console';
@@ -68,13 +99,42 @@ export type BrowserReadData =
       readonly entries: readonly BrowserRequestEntry[];
       readonly truncated: boolean;
     }
-  | { readonly action: 'url'; readonly url: string; readonly title: string };
+  | { readonly action: 'url'; readonly url: string; readonly title: string }
+  | {
+      readonly action: 'screenshot';
+      readonly data: string;
+      readonly mediaType: string;
+      readonly width: number;
+      readonly height: number;
+      readonly truncated: boolean;
+    };
 
-/** The calls the bridge carries. Clicking and typing belong to the interaction slice. */
-export type BrowserActAction = 'click' | 'type' | 'scroll' | 'press';
+/** Every interaction action, executed as real browser input over the DevTools protocol. */
+export type BrowserActAction =
+  | 'click'
+  | 'doubleClick'
+  | 'rightClick'
+  | 'hover'
+  | 'type'
+  | 'select'
+  | 'scroll'
+  | 'press';
+
+export const BROWSER_ACT_ACTIONS = [
+  'click',
+  'doubleClick',
+  'rightClick',
+  'hover',
+  'type',
+  'select',
+  'scroll',
+  'press',
+] as const;
+
+export type BrowserWaitFor = 'load' | 'idle' | 'url' | 'title' | 'text';
 
 export type BrowserCall =
-  | { readonly method: 'navigate'; readonly url: string }
+  | { readonly method: 'navigate'; readonly url: string; readonly approved?: boolean }
   | { readonly method: 'state' }
   | { readonly method: 'read'; readonly action: BrowserReadAction }
   | {
@@ -85,7 +145,36 @@ export type BrowserCall =
       readonly name: string;
       readonly text?: string;
       readonly key?: string;
+      readonly replace?: boolean;
+      readonly frameId?: string;
+      /** Registry identity and snapshot-time risk flags, injected by the server. */
+      readonly backendId?: number;
+      readonly expectedSubmit?: boolean;
+      readonly expectedPassword?: boolean;
+      readonly expectedForm?: boolean;
+      readonly expectedUnclassified?: boolean;
+    }
+  | {
+      readonly method: 'wait';
+      readonly for: BrowserWaitFor;
+      readonly value?: string;
+      readonly timeoutMs?: number;
     };
+
+/** What one action observed: a stale ref and a refused control fail here, not silently. */
+export interface BrowserActOutcome {
+  readonly ok: boolean;
+  readonly reason?: string;
+  readonly role?: string;
+  readonly name?: string;
+  readonly frameId?: string;
+}
+
+export interface BrowserWaitOutcome {
+  readonly ok: boolean;
+  readonly reason?: string;
+  readonly state: BrowserState;
+}
 
 export type BrowserCallResult =
   | { readonly method: 'navigate'; readonly url: string; readonly title: string }
@@ -99,9 +188,9 @@ export type BrowserCallResult =
       readonly method: 'act';
       readonly action: BrowserActAction;
       readonly ref: number;
-      readonly role: string;
-      readonly name: string;
-    };
+      readonly outcome: BrowserActOutcome;
+    }
+  | { readonly method: 'wait'; readonly outcome: BrowserWaitOutcome };
 
 export interface BrowserBridgeOptions {
   /** Per-call timeout. Navigation is slower than a secret read, so the default is larger. */
@@ -137,16 +226,47 @@ const StateResultSchema = z.object({ method: z.literal('state'), state: BrowserS
 const SnapshotNodeSchema = z.object({
   role: z.string(),
   name: z.string(),
+  backendId: z.number().optional(),
+  frameId: z.string().optional(),
+  state: z
+    .object({
+      disabled: z.boolean().optional(),
+      checked: z.boolean().optional(),
+      selected: z.boolean().optional(),
+      expanded: z.boolean().optional(),
+      pressed: z.boolean().optional(),
+      required: z.boolean().optional(),
+      readonly: z.boolean().optional(),
+      invalid: z.boolean().optional(),
+      focused: z.boolean().optional(),
+      busy: z.boolean().optional(),
+      modal: z.boolean().optional(),
+    })
+    .optional(),
+  value: z.string().optional(),
   submit: z.boolean().optional(),
   password: z.boolean().optional(),
   form: z.boolean().optional(),
 });
 const ActResultSchema = z.object({
   method: z.literal('act'),
-  action: z.enum(['click', 'type', 'scroll', 'press']),
+  action: z.enum(BROWSER_ACT_ACTIONS),
   ref: z.number(),
-  role: z.string(),
-  name: z.string(),
+  outcome: z.object({
+    ok: z.boolean(),
+    reason: z.string().optional(),
+    role: z.string().optional(),
+    name: z.string().optional(),
+    frameId: z.string().optional(),
+  }),
+});
+const WaitResultSchema = z.object({
+  method: z.literal('wait'),
+  outcome: z.object({
+    ok: z.boolean(),
+    reason: z.string().optional(),
+    state: BrowserStateSchema,
+  }),
 });
 const ReadResultSchema = z.object({
   method: z.literal('read'),
@@ -158,6 +278,7 @@ const ReadResultSchema = z.object({
       title: z.string(),
       nodes: SnapshotNodeSchema.array(),
       truncated: z.boolean(),
+      unclassified: z.boolean().optional(),
     }),
     z.object({
       action: z.literal('console'),
@@ -166,12 +287,18 @@ const ReadResultSchema = z.object({
     }),
     z.object({
       action: z.literal('requests'),
-      entries: z
-        .object({ method: z.string(), url: z.string(), status: z.number() })
-        .array(),
+      entries: z.object({ method: z.string(), url: z.string(), status: z.number() }).array(),
       truncated: z.boolean(),
     }),
     z.object({ action: z.literal('url'), url: z.string(), title: z.string() }),
+    z.object({
+      action: z.literal('screenshot'),
+      data: z.string(),
+      mediaType: z.string(),
+      width: z.number(),
+      height: z.number(),
+      truncated: z.boolean(),
+    }),
   ]),
 });
 
@@ -203,7 +330,9 @@ function parseResult(method: BrowserCall['method'], value: unknown): BrowserCall
         ? StateResultSchema.safeParse(value)
         : method === 'act'
           ? ActResultSchema.safeParse(value)
-          : ReadResultSchema.safeParse(value);
+          : method === 'wait'
+            ? WaitResultSchema.safeParse(value)
+            : ReadResultSchema.safeParse(value);
   return parsed.success ? (parsed.data as BrowserCallResult) : null;
 }
 
@@ -276,14 +405,20 @@ export function createBrowserBridge(
     } else if (result.method === 'read' && result.data.action === 'snapshot') {
       // The classifier reads this synchronously, so the last snapshot is the page truth.
       lastSnapshotUrl = result.data.url;
+      // An unreadable DOM means no node carries a risk flag, so every ref is marked
+      // risky instead of grading a submit button safe by omission.
+      const unclassified = result.data.unclassified === true;
       browserRefRegistry.remember(
         result.data.nodes.map((node, index) => ({
           ref: index + 1,
           role: node.role,
           name: node.name,
-          submit: node.submit === true,
-          password: node.password === true,
-          form: node.form === true,
+          submit: unclassified || node.submit === true,
+          password: unclassified || node.password === true,
+          form: unclassified || node.form === true,
+          ...(node.backendId === undefined ? {} : { backendId: node.backendId }),
+          ...(node.frameId === undefined ? {} : { frameId: node.frameId }),
+          ...(unclassified ? { unclassified: true } : {}),
         })),
       );
     }

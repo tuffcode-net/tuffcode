@@ -282,10 +282,7 @@ describe('handleChildMessage', () => {
       'error',
       expect.stringMatching(/cannot store keys.*no unlocked login keyring.*gnome_libsecret/i),
     );
-    expect(setReply).toHaveProperty(
-      'error',
-      expect.stringMatching(/TUFFCODE_SECRETS_BACKEND=env/),
-    );
+    expect(setReply).toHaveProperty('error', expect.stringMatching(/TUFFCODE_SECRETS_BACKEND=env/));
     expect(values).toEqual(new Map([['openai', 'sk-test']]));
     expect(messages).toEqual([getReply, setReply]);
   });
@@ -473,13 +470,21 @@ describe('attachSecretBridge', () => {
 
 describe('round 4 bridge validation', () => {
   it('accepts a titled notification with a safe route and drops the rest', () => {
-    expect(parseNotifyRequest({ title: ' Turn finished ', body: 'Fix login', route: '/project/p1/thread/t1' })).toEqual({
+    expect(
+      parseNotifyRequest({
+        title: ' Turn finished ',
+        body: 'Fix login',
+        route: '/project/p1/thread/t1',
+      }),
+    ).toEqual({
       title: 'Turn finished',
       body: 'Fix login',
       route: '/project/p1/thread/t1',
       silent: false,
     });
-    expect(parseNotifyRequest({ title: 'x', body: '', route: 'https://evil.example', silent: true })).toEqual({
+    expect(
+      parseNotifyRequest({ title: 'x', body: '', route: 'https://evil.example', silent: true }),
+    ).toEqual({
       title: 'x',
       body: '',
       silent: true,
@@ -497,7 +502,9 @@ describe('round 4 bridge validation', () => {
   });
 
   it('keeps only plain extensions for the file picker', () => {
-    expect(parsePickFileRequest({ extensions: ['zip', 'skill', '../x', 'md'], title: 'Upload plugin' })).toEqual({
+    expect(
+      parsePickFileRequest({ extensions: ['zip', 'skill', '../x', 'md'], title: 'Upload plugin' }),
+    ).toEqual({
       extensions: ['zip', 'skill', 'md'],
       title: 'Upload plugin',
     });
@@ -669,13 +676,18 @@ describe('parseTrayReport', () => {
     expect(parseTrayReport({ runningThreadIds: ['has space'] })).toBeNull();
     expect(parseTrayReport({ runningThreadIds: [42] })).toBeNull();
     expect(
-      parseTrayReport({ runningThreadIds: Array.from({ length: 201 }, (_, index) => `thr_${index}`) }),
+      parseTrayReport({
+        runningThreadIds: Array.from({ length: 201 }, (_, index) => `thr_${index}`),
+      }),
     ).toBeNull();
   });
 });
 
 function fakeHost(): {
-  host: { postMessage(message: unknown): void; on(event: 'message', listener: (message: unknown) => void): void };
+  host: {
+    postMessage(message: unknown): void;
+    on(event: 'message', listener: (message: unknown) => void): void;
+  };
   messages: unknown[];
   send(message: unknown): void;
 } {
@@ -711,6 +723,7 @@ function fakeBrowserPage(): {
   const consoleEntries: Array<{ level: string; text: string }> = [];
   const requestEntries: Array<{ method: string; url: string; status: number }> = [];
   let isDestroyed = false;
+  const cdpCalls: Array<{ method: string; params: Record<string, unknown> | undefined }> = [];
   const page: BrowserPage = {
     loadURL: async (url) => {
       loaded.push(url);
@@ -727,15 +740,33 @@ function fakeBrowserPage(): {
       list.push(listener);
       listeners.set(event, list);
     },
-    evaluate: async () => ({
-      url: state.url,
-      title: state.title,
-      nodes: [
-        { role: 'heading', name: 'Example Domain' },
-        { role: 'link', name: 'More information...' },
-      ],
-      truncated: false,
+    cdp: () => ({
+      sendCommand: async (method, params) => {
+        cdpCalls.push({ method, params });
+        if (method === 'Accessibility.getFullAXTree') {
+          return {
+            nodes: [
+              { role: { value: 'RootWebArea' }, name: { value: 'Example Domain' } },
+              {
+                role: { value: 'heading' },
+                name: { value: 'Example Domain' },
+                backendDOMNodeId: 3,
+              },
+              {
+                role: { value: 'link' },
+                name: { value: 'More information...' },
+                backendDOMNodeId: 4,
+              },
+            ],
+          };
+        }
+        if (method === 'DOM.getFlattenedDocument') {
+          return { nodes: [{ nodeId: 1, nodeName: 'BODY' }] };
+        }
+        return {};
+      },
     }),
+    capture: async () => ({ data: 'cG5n', mediaType: 'image/png', width: 800, height: 600 }),
     consoleEntries: () => [...consoleEntries],
     requestEntries: () => [...requestEntries],
     destroy: () => {
@@ -773,6 +804,46 @@ describe('browser bridge', () => {
     expect(parseBrowserCall('navigate')).toBeNull();
   });
 
+  it('keeps server-supplied act identity and grading, and drops an invalid backend id', () => {
+    expect(
+      parseBrowserCall({
+        method: 'act',
+        action: 'click',
+        ref: 2,
+        role: 'button',
+        name: 'Send',
+        backendId: 42,
+        expectedSubmit: true,
+        expectedPassword: false,
+        expectedForm: true,
+        expectedUnclassified: false,
+        replace: true,
+      }),
+    ).toEqual({
+      method: 'act',
+      action: 'click',
+      ref: 2,
+      role: 'button',
+      name: 'Send',
+      backendId: 42,
+      expectedSubmit: true,
+      expectedPassword: false,
+      expectedForm: true,
+      expectedUnclassified: false,
+      replace: true,
+    });
+    expect(
+      parseBrowserCall({
+        method: 'act',
+        action: 'click',
+        ref: 2,
+        role: 'button',
+        name: 'Send',
+        backendId: -1,
+      }),
+    ).toEqual({ method: 'act', action: 'click', ref: 2, role: 'button', name: 'Send' });
+  });
+
   it('navigates a hidden page, replies with url and title, and pushes state', async () => {
     const { host, messages, send } = fakeHost();
     const page = fakeBrowserPage();
@@ -781,7 +852,11 @@ describe('browser bridge', () => {
       notify: (message) => messages.push(message),
     });
 
-    send({ id: 'b1', type: 'browser.call', call: { method: 'navigate', url: 'https://example.com' } });
+    send({
+      id: 'b1',
+      type: 'browser.call',
+      call: { method: 'navigate', url: 'https://example.com' },
+    });
     await vi.waitFor(() =>
       expect(messages).toContainEqual({
         id: 'b1',
@@ -850,7 +925,11 @@ describe('browser bridge', () => {
       notify: (message) => messages.push(message),
     });
 
-    send({ id: 'b3', type: 'browser.call', call: { method: 'navigate', url: 'file:///etc/passwd' } });
+    send({
+      id: 'b3',
+      type: 'browser.call',
+      call: { method: 'navigate', url: 'file:///etc/passwd' },
+    });
 
     expect(messages).toEqual([
       { id: 'b3', type: 'browser.reply', ok: false, error: 'Unsupported browser call.' },
@@ -907,8 +986,8 @@ describe('browser bridge', () => {
             url: '',
             title: '',
             nodes: [
-              { role: 'heading', name: 'Example Domain' },
-              { role: 'link', name: 'More information...' },
+              { role: 'heading', name: 'Example Domain', backendId: 3 },
+              { role: 'link', name: 'More information...', backendId: 4 },
             ],
             truncated: false,
           },

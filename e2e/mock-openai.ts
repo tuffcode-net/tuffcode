@@ -357,11 +357,19 @@ async function handleChat(
     const toolResults = messages.filter((message) => message.role === 'tool').length;
     if (toolResults === 0) {
       finishWithToolCalls(response, [
-        { id: 'call_e2e_todo_init', name: 'todo', args: { op: 'init', items: JSON.stringify(MOCK_TODO_ITEMS) } },
+        {
+          id: 'call_e2e_todo_init',
+          name: 'todo',
+          args: { op: 'init', items: JSON.stringify(MOCK_TODO_ITEMS) },
+        },
       ]);
     } else if (toolResults === 1) {
       finishWithToolCalls(response, [
-        { id: 'call_e2e_todo_start', name: 'todo', args: { op: 'start', task: MOCK_TODO_ITEMS[0] } },
+        {
+          id: 'call_e2e_todo_start',
+          name: 'todo',
+          args: { op: 'start', task: MOCK_TODO_ITEMS[0] },
+        },
       ]);
     } else {
       await streamText(response, MOCK_TODO_FINAL);
@@ -450,9 +458,102 @@ async function handleChat(
     return;
   }
 
-  if (prompt.includes('browser-form-submit')) {
+  if (prompt.includes('browser-form-snapshot')) {
+    // A fresh snapshot of the page the allowed origin just loaded. Ref order comes from
+    // the accessibility tree of this fixture: link More, button Send, textbox Password.
     const toolResults = messages.filter((message) => message.role === 'tool').length;
     if (toolResults === 2) {
+      streamToolCall(response, 'call_browser_snap2', 'browser', { action: 'snapshot' });
+      response.end();
+      return;
+    }
+    await streamText(response, 'Snapshotted.');
+    response.end();
+    return;
+  }
+
+  if (prompt.includes('browser-form-wait')) {
+    const toolResults = messages.filter((message) => message.role === 'tool').length;
+    if (toolResults === 6) {
+      streamToolCall(response, 'call_browser_wait', 'browser', {
+        action: 'wait',
+        waitFor: 'load',
+        timeoutMs: 5000,
+      });
+      response.end();
+      return;
+    }
+    await streamText(response, 'Waited.');
+    response.end();
+    return;
+  }
+
+  if (prompt.includes('browser-form-type-allow')) {
+    // The allowed counterpart of the denied password turn: same type call, but the
+    // spec allows the card, so the typed value must land in the field.
+    if (last?.role === 'tool') {
+      await streamText(response, 'Typed again.');
+      response.end();
+      return;
+    }
+    streamToolCall(response, 'call_browser_type_allow', 'browser', {
+      action: 'type',
+      ref: '@e3',
+      role: 'textbox',
+      name: 'Password',
+      text: 'hunter2',
+    });
+    response.end();
+    return;
+  }
+
+  if (prompt.includes('browser-form-frame')) {
+    // Navigate, snapshot, then click the button the snapshot actually reported
+    // inside the iframe (its ref is read back from the snapshot text), so the turn
+    // does not depend on a guessed ref order. Each stage is told apart by the last
+    // tool result, never by a cumulative count. On the Electron protocol channel
+    // the AX tree covers the main frame, so the iframe button is unseen and the
+    // turn ends there; if a future Chromium lists it, the click stage runs and
+    // the frame refusal answers instead.
+    const lastText = contentOf(last);
+    if (last?.role === 'tool' && lastText.includes('acting inside a frame')) {
+      await streamText(response, 'Frame refused.');
+      response.end();
+      return;
+    }
+    const payRef = /@e(\d+) button: Pay(?:\s|$|\[)/.exec(lastText);
+    if (last?.role === 'tool' && payRef !== null && payRef[1] !== undefined) {
+      streamToolCall(response, 'call_browser_frame_click', 'browser', {
+        action: 'click',
+        ref: `@e${payRef[1]}`,
+        role: 'button',
+        name: 'Pay',
+      });
+      response.end();
+      return;
+    }
+    if (last?.role === 'tool' && lastText.startsWith('browser navigate')) {
+      streamToolCall(response, 'call_browser_frame_snap', 'browser', { action: 'snapshot' });
+      response.end();
+      return;
+    }
+    if (last?.role === 'tool') {
+      await streamText(response, 'Frame unseen.');
+      response.end();
+      return;
+    }
+    const formUrl = process.env['TUFFCODE_E2E_FORM_URL'] ?? 'http://127.0.0.1:1/form';
+    streamToolCall(response, 'call_browser_frame_nav', 'browser', {
+      action: 'navigate',
+      url: formUrl.replace('/form', '/frame'),
+    });
+    response.end();
+    return;
+  }
+
+  if (prompt.includes('browser-form-submit')) {
+    const toolResults = messages.filter((message) => message.role === 'tool').length;
+    if (toolResults === 3) {
       streamToolCall(response, 'call_browser_click', 'browser', {
         action: 'click',
         ref: '@e2',
@@ -469,7 +570,7 @@ async function handleChat(
 
   if (prompt.includes('browser-form-allow')) {
     const toolResults = messages.filter((message) => message.role === 'tool').length;
-    if (toolResults === 3) {
+    if (toolResults === 4) {
       streamToolCall(response, 'call_browser_click_allow', 'browser', {
         action: 'click',
         ref: '@e2',
@@ -486,11 +587,11 @@ async function handleChat(
 
   if (prompt.includes('browser-form-password')) {
     const toolResults = messages.filter((message) => message.role === 'tool').length;
-    if (toolResults === 4) {
+    if (toolResults === 5) {
       streamToolCall(response, 'call_browser_type', 'browser', {
         action: 'type',
         ref: '@e3',
-        role: 'input',
+        role: 'textbox',
         name: 'Password',
         text: 'hunter2',
       });
@@ -504,7 +605,7 @@ async function handleChat(
 
   if (prompt.includes('browser-form-scroll')) {
     const toolResults = messages.filter((message) => message.role === 'tool').length;
-    if (toolResults === 5) {
+    if (toolResults === 7) {
       streamToolCall(response, 'call_browser_scroll', 'browser', {
         action: 'scroll',
         ref: '@e4',
