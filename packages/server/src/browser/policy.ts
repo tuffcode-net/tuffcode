@@ -28,11 +28,12 @@ export interface BrowserOriginRequest {
 
 /**
  * The browser's origin boundary. `web_fetch` refuses private hosts; the browser must
- * reach them (dev servers are the point), so the same classification requires an
- * explicit approval instead: even in full-auto, unless the user typed that exact origin
- * in the pane or a remembered approval is still live. A public name that resolves into
- * the LAN is private too. The deny list wins over everything, the allow list skips the
- * private check, and read-only denies agent navigation into the private network outright.
+ * reach them (dev servers are the point). The deny list wins over everything, and the
+ * allow list skips the private check. A public name that resolves into the LAN is
+ * private too. In full auto the agent navigates freely, including into the private
+ * network, so a remembered approval is not needed there; in the other modes a private
+ * origin still asks unless the user typed that origin in the pane or an approval is
+ * live. Read-only denies agent navigation into the private network outright.
  */
 export async function decideBrowserOrigin(
   request: BrowserOriginRequest,
@@ -45,6 +46,7 @@ export async function decideBrowserOrigin(
   const host = new URL(request.url).hostname;
   const isPrivate = await isPrivateDestination(host, request.resolve ?? systemLookup);
   if (!isPrivate) return 'allow';
+  if (request.mode === 'full-auto') return 'allow';
   const now = request.now ?? Date.now();
   if (hasActiveApproval(request.settings, origin, now)) return 'allow';
   return request.mode === 'read-only' ? 'deny' : 'approve';

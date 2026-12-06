@@ -71,8 +71,17 @@ describe('decideBrowserOrigin', () => {
     }
   });
 
-  it('requires approval for a private origin in every mode except read-only', async () => {
-    for (const mode of ['ask', 'accept-edits', 'full-auto'] as const) {
+  it('allows a private origin in full-auto and asks in every other mode except read-only', async () => {
+    await expect(
+      decideBrowserOrigin({
+        url: 'http://localhost:5173',
+        mode: 'full-auto',
+        userInitiated: false,
+        settings: settings(),
+        resolve: publicLookup,
+      }),
+    ).resolves.toBe('allow');
+    for (const mode of ['ask', 'accept-edits'] as const) {
       await expect(
         decideBrowserOrigin({
           url: 'http://localhost:5173',
@@ -98,7 +107,7 @@ describe('decideBrowserOrigin', () => {
     await expect(
       decideBrowserOrigin({
         url: 'http://lan.example.com',
-        mode: 'full-auto',
+        mode: 'ask',
         userInitiated: false,
         settings: settings(),
         resolve: lanLookup,
@@ -107,7 +116,7 @@ describe('decideBrowserOrigin', () => {
     await expect(
       decideBrowserOrigin({
         url: 'http://lan.example.com',
-        mode: 'full-auto',
+        mode: 'ask',
         userInitiated: false,
         settings: settings(),
         resolve: publicLookup,
@@ -116,7 +125,7 @@ describe('decideBrowserOrigin', () => {
     await expect(
       decideBrowserOrigin({
         url: 'http://lan.example.com',
-        mode: 'full-auto',
+        mode: 'ask',
         userInitiated: false,
         settings: settings(),
         resolve: async () => {
@@ -136,10 +145,11 @@ describe('decideBrowserOrigin', () => {
         resolve: publicLookup,
       }),
     ).resolves.toBe('allow');
+    // In a mode that still asks, a private origin the user did not type asks.
     await expect(
       decideBrowserOrigin({
         url: 'http://localhost:8080',
-        mode: 'full-auto',
+        mode: 'ask',
         userInitiated: false,
         settings: settings(),
         resolve: publicLookup,
@@ -192,7 +202,7 @@ describe('decideBrowserOrigin', () => {
     await expect(
       decideBrowserOrigin({
         url: 'http://localhost:5173',
-        mode: 'full-auto',
+        mode: 'ask',
         userInitiated: false,
         settings: live,
         now: NOW,
@@ -206,7 +216,7 @@ describe('decideBrowserOrigin', () => {
     await expect(
       decideBrowserOrigin({
         url: 'http://localhost:5173',
-        mode: 'full-auto',
+        mode: 'ask',
         userInitiated: false,
         settings: expired,
         now: NOW,
