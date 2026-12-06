@@ -1,114 +1,148 @@
-# browser-full-auto-approve audit
+# browser-full-auto + auto-open dock audit
 
-Branch: fix/browser-full-auto-approve (cut from feat/sidebar-current-chat-subagents)
+Branch: fix/browser-full-auto-approve
 Worktree: D:\tuffcode
-Commit: (see git log after commit)
-PR: (opened via gh after push)
+Commit: (see git log)
+PR: https://github.com/tuffcode-net/tuffcode/pull/556
 
 ## Problem
 
-In full auto the user still saw approval prompts while the agent used the built-in
-browser. The user wants full auto to mean "do what I asked, don't ask".
+1. In full auto the agent kept getting an approval card when driving the built-in
+   browser to a PRIVATE address (localhost, LAN, .local). The user wants full auto to
+   mean "let the browser do anything, no approval cards".
+2. When the agent starts using the browser, the user had to click a link to open the
+   dock. The dock should open automatically on the right.
 
-## Root cause
+## Root cause (browser)
 
-Two independent full-auto exceptions kept raising approval cards:
+The approval card is NOT raised by `packages/server/src/browser/policy.ts`
+(`decideBrowserOrigin`), which is exported but has no production caller (only its own
+test). The real gate is the desktop main process:
 
-1. `decideBrowserOrigin` in `packages/server/src/browser/policy.ts` required an explicit
-   approval for a private address (localhost, LAN, `.local`) **in every mode including
-   full auto**. The doc comment said this was deliberate ("even in full-auto"), and the
-   test `policy.test.ts:74` pinned it. This is the only layer that actually raises the
-   "Private address. Allow the browser to open it?" card for an agent navigation in
-   full auto. The desktop `browser-view.ts` mirrors the same rule and also always asks.
+- agent tool: `case 'browser'`/`navigate` in packages/server/src/tools/extra.ts ->
+  `deps.browserNavigate(url)`.
+- wiring: packages/server/src/server.ts `browserNavigate` -> `browser.call({method:'navigate', url})`.
+- bridge: packages/server/src/browser/bridge.ts posts the call over the utility port.
+- desktop: apps/desktop/src/bridge.ts `runCall` -> `current.loadURL(call.url)` where
+  `current = ensurePage()` -> `browserView().page()`.
+- the decision: apps/desktop/src/browser-view.ts `navigate()` -> `decide()` ->
+  `browserNavigationDecision(...)`, which has no permission-mode awareness and always
+  returns `approve` for a private origin. `navigate()` then throws and calls
+  `options.onApproval`, which main.ts sends to the renderer as the card. Redirects
+  follow the same path via `onBeforeRequest`.
 
-2. `classifyExtraTool` in `packages/adapters/src/openai/tools.ts:308-315` asks in every
-   mode (including full-auto) when a browser interaction is flagged `submit`,
-   `password`, or `form`, or when the ref is stale/unknown. This is the documented
-   prompt-injection mitigation ("that is the prompt-injection mitigation").
-
-Case 1 is the one that produces a visible approval card for navigation in full auto.
-Case 2 is an intentional security control and was left alone.
+So the fix must thread the thread's permission mode from the server, through the bridge,
+into the desktop decision.
 
 ## Change
 
-`packages/server/src/browser/policy.ts`:
+### Browser full auto
 
-- Updated the doc comment to state that in full auto the agent navigates freely,
-  including into the private network, so a remembered approval is not needed there.
-- Added `if (request.mode === 'full-auto') return 'allow';` after the private check,
-  so a private origin no longer asks in full auto. Read-only still denies, and the other
-  modes still ask.
+- packages/server/src/browser/policy.ts: `decideBrowserOrigin` now returns `allow` for a
+  private origin in full auto. (This function is currently unused in production, but it
+  is the documented server-side origin policy and now matches the desktop behavior, so
+  the two cannot drift.)
+- packages/server/src/browser/bridge.ts: `BrowserCall['navigate']` carries an optional
+  `mode?: PermissionMode`.
+- packages/server/src/tools/extra.ts: the `browser` case resolves the thread's mode
+  (via `resolveScope` from cwd/threadId) and passes it to `browserNavigate`. It also
+  emits a new `browser.activity` server event after every browser action so the dock can
+  auto-open.
+- packages/server/src/server.ts: `browserNavigate` forwards `mode` into the bridge call.
+- apps/desktop/src/bridge.ts: `BrowserCall['navigate']` carries `mode?`; `parseBrowserCall`
+  validates it (drops an invalid mode); `runCall` passes it to `page.loadURL`;
+  `BrowserPage.loadURL` takes an optional `mode`. A local `PermissionMode` type is
+  declared because the preload bundle must not import a workspace package at runtime.
+- apps/desktop/src/browser-view.ts: `browserNavigationDecision` takes a `mode` and
+  returns `allow` for a private origin in full auto (deny list still wins). `navigate()`
+  and `decide()` thread the mode; a `lastAgentMode` is remembered so a redirect that
+  follows an agent navigation is graded the same way (a user-typed URL resets it to
+  `ask`).
 
-Tests updated to match (`packages/server/src/browser/policy.test.ts`):
+The tool classifier (packages/adapters/src/openai/tools.ts) is unchanged for browser:
+navigate and safe interactions already auto-allow in full auto, and the
+submit/password/form exception is KEPT on purpose. That is the "ask me a question" for
+credentials and important actions: when the agent is about to submit a form or type into
+a password/credential field, it still raises an approval (which surfaces as a question
+the user answers), rather than doing it silently. Read-only still denies browser
+navigation; ask and accept-edits still ask for private origins.
 
-- "allows a private origin in full-auto and asks in every other mode except read-only"
-  (was "requires approval for a private origin in every mode except read-only").
-- "treats a public name that resolves into the LAN as private" now uses `ask` mode so
-  it still exercises the private detection (full auto bypasses the check now).
-- "lets the user typed origin through, and only that origin" uses `ask` for the second
-  assertion.
-- "uses a live remembered approval and ignores an expired one" uses `ask` so the
-  approval TTL still matters (full auto short-circuits before the approval is read).
+### Auto-open the dock
 
-No change to the submit/password/form full-auto exception in `tools.ts`; that stays.
+- packages/contracts/src/events.ts: new `browser.activity` server event
+  `{ threadId, action }`.
+- packages/server/src/tools/extra.ts: emits `browser.activity` after each browser action.
+- apps/web/src/rpc/client.ts: on `browser.activity`, calls `requestInspectorTab('browser')`,
+  which opens the Browser tab in the right dock (the same path the user's click uses).
+  If the dock is already open it just brings the tab to front; no duplicate open.
 
 ## Files touched
 
 - packages/server/src/browser/policy.ts
 - packages/server/src/browser/policy.test.ts
+- packages/server/src/browser/bridge.ts
+- packages/server/src/server.ts
+- packages/server/src/tools/extra.ts
+- packages/server/src/tools/extra.test.ts
+- packages/contracts/src/events.ts
+- apps/desktop/src/bridge.ts
+- apps/desktop/src/bridge.test.ts
+- apps/desktop/src/browser-view.ts
+- apps/desktop/src/browser-view.test.ts
+- apps/web/src/rpc/client.ts
 
-No other file changed, no dependency or lockfile edit. The desktop `browser-view.ts`
-and the renderer `BrowserPane.tsx` were not modified; the desktop's private-host card
-still shows there because it cannot see the thread's mode (its doc comment already says
-it "cannot see the thread's mode"). The user-facing approval card in the browser pane is
-driven by the desktop view, so the server-side change here is the model-facing policy
-that the agent's tool call is graded against; the desktop view remains the conservative
-fallback when the mode is not available.
+No dependency or lockfile edit.
 
 ## Commands run and tails
 
 ```
-$ npx vitest run packages/server/src/browser/policy.test.ts
- Test Files  1 passed (1)
-      Tests  12 passed (12)
-```
-
-```
-$ npx vitest run packages/server/src/browser packages/adapters/src/openai/tools.test.ts \
-    packages/adapters/src/permission-parity.test.ts packages/adapters/src/claude/tuffcode-tools.test.ts
- Test Files  5 passed (5)
-      Tests  127 passed | 3 skipped (130)
-```
-
-```
 $ pnpm check
 Found 104 warnings and 0 errors.
-check-emdash: clean (893 files scanned)
+check-emdash: clean (894 files scanned)
 ```
 
-The 104 lint warnings are pre-existing (e2e console statements, preserve-caught-error
-in e2e/mobile.spec.ts); none are introduced by this change.
+The 104 lint warnings are pre-existing (e2e console statements, preserve-caught-error in
+e2e/mobile.spec.ts); none are introduced by this change.
+
+```
+$ npx vitest run packages/server/src/browser packages/server/src/tools/extra.test.ts \
+    packages/adapters/src/openai/tools.test.ts packages/adapters/src/permission-parity.test.ts \
+    packages/adapters/src/claude/tuffcode-tools.test.ts apps/desktop/src/bridge.test.ts \
+    apps/desktop/src/browser-view.test.ts
+ Test Files  8 passed (8)
+      Tests  219 passed | 3 skipped (222)
+```
+
+```
+$ npx vitest run apps/web/src/rpc/client.test.ts packages/contracts
+ Test Files  6 passed (6)
+      Tests  91 passed (91)
+```
+
+New tests:
+- packages/server/src/browser/policy.test.ts: full auto allows a private origin; the
+  other modes still ask; read-only still denies.
+- apps/desktop/src/browser-view.test.ts: full auto allows loopback/RFC1918/link-local and
+  a public name that resolves into the LAN; the deny list still wins over full auto.
+- apps/desktop/src/bridge.test.ts: `parseBrowserCall` carries a valid mode and drops an
+  invalid one.
+- packages/server/src/tools/extra.test.ts: a navigate carries the thread's mode
+  (resolved from cwd) and emits `browser.activity`.
 
 ## Verification class
 
-local-host for the unit half (the policy function is pure and tested with an injected
-DNS resolver). The full E2E browser interaction spec was not run here; it is the
-integration path that would exercise the desktop view, which was deliberately left
-unchanged.
+local-host for the unit half (the policy function, the desktop decision, the bridge
+parser, and the tool executor are all pure and tested with injected resolvers/fakes).
+The full E2E browser interaction spec (e2e/browser-interaction.spec.ts) was NOT run here;
+it needs the Electron build. It asserts the submit-click asks even in full auto, which
+this change preserves.
 
 ## Deviations
 
-- Did not touch the submit/password/form full-auto exception in tools.ts. That is the
-  intentional prompt-injection mitigation and removing it would weaken the app's
-  safety model for every mode. The user asked to "take over the entire thing", but the
-  repeated-approval symptom in full auto browser navigation is fully addressed by the
-  private-origin policy change, and the submit/form exception is a separate,
-  intentional control.
-- Did not add a `setMode` IPC channel to the desktop `browser-view.ts` so it could also
-  stop showing the private-address card in full auto. That would require threading the
-  active thread's permission mode from the renderer through preload into main, and the
-  desktop view's doc comment explicitly states it cannot see the thread's mode. The
-  server-side classifier is the model-facing authority for the agent's tool calls;
-  leaving the desktop view unchanged keeps the diff minimal and avoids a new IPC
-  surface. If the user wants the desktop pane's card to also disappear in full auto,
-  that is a follow-up.
+- The classifier's submit/password/form full-auto exception is intentionally kept, not
+  removed. The user asked for "everything full auto in the browser", but for credentials
+  and form submits the requested behavior is "ask me a question", so the agent still
+  raises an approval (surfaces as a question) for those rather than acting silently.
+- `decideBrowserOrigin` in the server policy is updated for consistency but remains
+  without a production caller; the production path is the desktop view, which is what
+  actually changed behavior.

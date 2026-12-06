@@ -7,6 +7,7 @@ import {
   originOf,
   type BrowserHostLookup,
 } from '@tuffcode/shared';
+import type { PermissionMode } from '@tuffcode/contracts';
 import type {
   BrowserApprovalDecision,
   BrowserApprovalRequest,
@@ -33,16 +34,17 @@ export const BROWSER_PARTITION = 'persist:tuffcode-browser';
 
 /**
  * The desktop's private-host rule for one navigation. It mirrors the server policy
- * (`packages/server/src/browser/policy.ts`) without the permission mode: the desktop
- * cannot see the thread's mode, so an agent navigation into the private network always
- * needs the approval card. The deny list wins, the allow list skips the private check,
- * and a live remembered approval counts as allowed.
+ * (`packages/server/src/browser/policy.ts`): the agent's permission mode is carried on
+ * each navigate call, so in full auto a private origin (localhost, the LAN) is allowed
+ * without the approval card. The deny list wins, the allow list skips the private check,
+ * and a live remembered approval counts as allowed; the other modes still ask.
  */
 export async function browserNavigationDecision(
   url: string,
   policy: BrowserPolicyState,
   resolve: BrowserHostLookup = systemLookup,
   now: number = Date.now(),
+  mode: PermissionMode = 'ask',
 ): Promise<'allow' | 'deny' | 'approve'> {
   const origin = originOf(url);
   if (origin === null) return 'deny';
@@ -55,6 +57,7 @@ export async function browserNavigationDecision(
     return 'deny';
   }
   if (!(await isPrivateDestination(host, resolve))) return 'allow';
+  if (mode === 'full-auto') return 'allow';
   return activeApprovals(policy.approvals, now).some((entry) => entry.origin === origin)
     ? 'allow'
     : 'approve';
@@ -166,8 +169,8 @@ export function createBrowserView(options: BrowserViewHostOptions): BrowserViewH
   }
 
   /** The private-host rule for one URL: the deny list wins, then the allow list. */
-  async function decide(url: string): Promise<'allow' | 'deny' | 'approve'> {
-    return browserNavigationDecision(url, currentPolicy(), systemLookup);
+  async function decide(url: string, mode?: PermissionMode): Promise<'allow' | 'deny' | 'approve'> {
+    return browserNavigationDecision(url, currentPolicy(), systemLookup, Date.now(), mode ?? 'ask');
   }
 
   /** URLs the pane's URL bar asked for, allowed once; a redirect target is not one. */
@@ -175,13 +178,19 @@ export function createBrowserView(options: BrowserViewHostOptions): BrowserViewH
   /** A one-off approval is session-only and short, so the retry cannot be blocked. */
   const ONE_OFF_APPROVAL_MS = 5 * 60 * 1000;
 
-  async function navigate(url: string, userInitiated: boolean): Promise<void> {
+  // The mode of the last agent navigation, so a redirect that follows it is graded the
+  // same way. A user-initiated navigation (the URL bar) clears it back to the default.
+  let lastAgentMode: PermissionMode = 'ask';
+
+  async function navigate(url: string, userInitiated: boolean, mode?: PermissionMode): Promise<void> {
     const origin = originOf(url);
     if (origin === null) {
       deny(`only http and https addresses are allowed: ${url}`);
       throw new Error('only http and https addresses are allowed');
     }
-    const decision = await decide(url);
+    const effectiveMode = userInitiated ? 'ask' : (mode ?? lastAgentMode);
+    lastAgentMode = effectiveMode;
+    const decision = await decide(url, effectiveMode);
     if (decision === 'deny') {
       deny(`origin is denied: ${origin}`);
       throw new Error(`navigation denied for ${origin}`);
@@ -207,7 +216,7 @@ export function createBrowserView(options: BrowserViewHostOptions): BrowserViewH
         return;
       }
       const origin = originOf(url);
-      void decide(url)
+      void decide(url, lastAgentMode)
         .then((decision) => {
           if (decision === 'allow') {
             callback({});
@@ -271,7 +280,7 @@ export function createBrowserView(options: BrowserViewHostOptions): BrowserViewH
   }
 
   const page: BrowserPage = {
-    loadURL: (url) => navigate(url, false),
+    loadURL: (url, mode) => navigate(url, false, mode),
     getURL: () => contents.getURL(),
     getTitle: () => contents.getTitle(),
     isLoading: () => contents.isLoading(),

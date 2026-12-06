@@ -12,6 +12,7 @@ import {
   type ExtraToolRunner,
   type McpServer,
   type ModelCapabilities,
+  type PermissionMode,
   type ProviderView,
   type ServerEvent,
   type Settings,
@@ -79,8 +80,8 @@ export interface ExtraToolDeps {
   webSearch?: (input: WebSearchInput) => Promise<string>;
   /** Reads the built-in browser for the read-only `browser` tool. */
   browserRead?: (action: BrowserReadAction) => Promise<BrowserReadData>;
-  /** Loads one http(s) URL in the browser page. */
-  browserNavigate?: (url: string) => Promise<{ url: string; title: string }>;
+  /** Loads one http(s) URL in the browser page; the mode lets full auto skip the private-host card. */
+  browserNavigate?: (url: string, mode?: PermissionMode) => Promise<{ url: string; title: string }>;
   /** Acts on a `@eN` ref from the latest snapshot. */
   browserAct?: (input: {
     action: BrowserActAction;
@@ -719,11 +720,27 @@ export function createExtraTools(deps: ExtraToolDeps): { run: ExtraToolRunner } 
           }
           case 'browser': {
             const action = requireString(args, 'action');
+            const signalActivity = (): void => {
+              if (ctx.threadId === undefined) return;
+              deps.emit?.({
+                kind: 'event',
+                type: 'browser.activity',
+                threadId: ctx.threadId,
+                payload: { threadId: ctx.threadId, action },
+              });
+            };
             if (action === 'navigate') {
               if (deps.browserNavigate === undefined) throw new Error('the browser is unavailable');
               const url = requireString(args, 'url');
               if (!/^https?:\/\//i.test(url)) throw new Error('url must be http or https');
-              const result = await deps.browserNavigate(url);
+              // The mode lets the desktop's private-host rule auto-allow in full auto.
+              const scope = resolveScope(ctx.cwd, ctx.threadId);
+              const mode =
+                scope.threadId !== undefined
+                  ? deps.repos.threads.get(scope.threadId)?.permissionMode
+                  : undefined;
+              const result = await deps.browserNavigate(url, mode);
+              signalActivity();
               return ok(`browser navigate ${result.url} (${result.title})`);
             }
             if (action === 'click' || action === 'type' || action === 'scroll' || action === 'press') {
@@ -744,13 +761,16 @@ export function createExtraTools(deps: ExtraToolDeps): { run: ExtraToolRunner } 
                 ...(text === undefined ? {} : { text }),
                 ...(key === undefined ? {} : { key }),
               });
+              signalActivity();
               return ok(`browser ${result.action} @e${result.ref} ${result.role}: ${result.name}`);
             }
             if (deps.browserRead === undefined) throw new Error('the browser is unavailable');
             if (!(BROWSER_ACTIONS as readonly string[]).includes(action)) {
               throw new Error(`unknown browser action: ${action}`);
             }
-            return ok(formatBrowserRead(await deps.browserRead(action as BrowserAction)));
+            const readResult = formatBrowserRead(await deps.browserRead(action as BrowserAction));
+            signalActivity();
+            return ok(readResult);
           }
           case 'web_fetch': {
             if (deps.webFetch === undefined) throw new Error('web_fetch is unavailable');

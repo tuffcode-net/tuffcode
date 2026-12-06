@@ -773,6 +773,16 @@ describe('browser bridge', () => {
     expect(parseBrowserCall('navigate')).toBeNull();
   });
 
+  it('carries the permission mode on a navigate call and drops an invalid one', () => {
+    expect(
+      parseBrowserCall({ method: 'navigate', url: 'http://localhost:3000', mode: 'full-auto' }),
+    ).toEqual({ method: 'navigate', url: 'http://localhost:3000', mode: 'full-auto' });
+    // An unknown mode is dropped rather than trusted; the decision falls back to ask.
+    expect(
+      parseBrowserCall({ method: 'navigate', url: 'http://localhost:3000', mode: 'yolo' }),
+    ).toEqual({ method: 'navigate', url: 'http://localhost:3000' });
+  });
+
   it('navigates a hidden page, replies with url and title, and pushes state', async () => {
     const { host, messages, send } = fakeHost();
     const page = fakeBrowserPage();

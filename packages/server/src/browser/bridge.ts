@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { browserRefRegistry } from '@tuffcode/contracts';
+import { browserRefRegistry, type PermissionMode } from '@tuffcode/contracts';
 import { newId } from '@tuffcode/shared';
 import { unwrapPortMessage } from '../ipc.js';
 
@@ -74,7 +74,12 @@ export type BrowserReadData =
 export type BrowserActAction = 'click' | 'type' | 'scroll' | 'press';
 
 export type BrowserCall =
-  | { readonly method: 'navigate'; readonly url: string }
+  | {
+      readonly method: 'navigate';
+      readonly url: string;
+      /** The thread's permission mode, so the desktop's private-host rule can auto-allow in full auto. */
+      readonly mode?: PermissionMode;
+    }
   | { readonly method: 'state' }
   | { readonly method: 'read'; readonly action: BrowserReadAction }
   | {

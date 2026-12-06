@@ -5,6 +5,9 @@ import type { SecretStore, SecretsStatus } from './secrets';
 
 export type { SecretsMode, SecretsStatus } from './secrets';
 
+/** The thread's permission mode, mirroring `PermissionMode` in @tuffcode/contracts. */
+export type PermissionMode = 'read-only' | 'ask' | 'accept-edits' | 'full-auto';
+
 export interface BootstrapInfo {
   port: number;
   token: string;
@@ -609,7 +612,7 @@ export type BrowserReadData =
 export type BrowserActAction = 'click' | 'type' | 'scroll' | 'press';
 
 export type BrowserCall =
-  | { method: 'navigate'; url: string }
+  | { method: 'navigate'; url: string; mode?: PermissionMode }
   | { method: 'state' }
   | { method: 'read'; action: BrowserReadAction }
   | {
@@ -641,7 +644,7 @@ export type BrowserPageEvent =
 
 /** The Electron surface the bridge drives; a hidden BrowserWindow in production. */
 export interface BrowserPage {
-  loadURL(url: string): Promise<void>;
+  loadURL(url: string, mode?: PermissionMode): Promise<void>;
   getURL(): string;
   getTitle(): string;
   isLoading(): boolean;
@@ -913,7 +916,12 @@ export function parseBrowserCall(value: unknown): BrowserCall | null {
   if (record['method'] !== 'navigate') return null;
   const url = record['url'];
   if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return null;
-  return { method: 'navigate', url: url.slice(0, 2_048) };
+  const mode = record['mode'];
+  const parsedMode =
+    mode === 'read-only' || mode === 'ask' || mode === 'accept-edits' || mode === 'full-auto'
+      ? mode
+      : undefined;
+  return { method: 'navigate', url: url.slice(0, 2_048), ...(parsedMode === undefined ? {} : { mode: parsedMode }) };
 }
 
 function browserState(page: BrowserPage): BrowserState {
@@ -1046,7 +1054,7 @@ export function attachBrowserBridge(
       }
       return { method: 'act', action: call.action, ref: call.ref, role: call.role, name: call.name };
     }
-    await current.loadURL(call.url);
+    await current.loadURL(call.url, call.mode);
     return { method: 'navigate', url: current.getURL() || call.url, title: current.getTitle() };
   }
 

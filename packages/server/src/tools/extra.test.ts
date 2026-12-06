@@ -47,6 +47,8 @@ interface HarnessOptions {
   diagnostics?: (input: { cwd: string; path?: string }) => Promise<string>;
   /** The read-only browser port; absent leaves the browser tool unavailable. */
   browserRead?: (action: BrowserReadAction) => Promise<BrowserReadData>;
+  /** The navigate port; absent leaves navigate unavailable. */
+  browserNavigate?: (url: string, mode?: string) => Promise<{ url: string; title: string }>;
   /** The exact failure text; defaults to the generic keyring sentence. */
   secretStorageMessage?: string;
 }
@@ -64,6 +66,7 @@ interface Harness {
   searches: MemorySearchInput[];
   callCalls: { id: string; tool: string; args: Record<string, unknown> }[];
   browserCalls: BrowserReadAction[];
+  browserNavCalls: { url: string; mode?: string }[];
   events: ServerEvent[];
 }
 
@@ -85,6 +88,7 @@ describe('extra tools', () => {
     const searches: MemorySearchInput[] = [];
     const callCalls: { id: string; tool: string; args: Record<string, unknown> }[] = [];
     const browserCalls: BrowserReadAction[] = [];
+    const browserNavCalls: { url: string; mode?: string }[] = [];
     const events: ServerEvent[] = [];
     const settings: Settings = { ...DEFAULT_SETTINGS, ...options.settings };
 
@@ -188,6 +192,14 @@ describe('extra tools', () => {
               return options.browserRead?.(action) ?? Promise.reject(new Error('no browser'));
             },
           }),
+      ...(options.browserNavigate === undefined
+        ? {}
+        : {
+            browserNavigate: (url: string, mode?: string) => {
+              browserNavCalls.push({ url, mode });
+              return options.browserNavigate?.(url, mode) ?? Promise.reject(new Error('no browser'));
+            },
+          }),
       emit: (event) => events.push(event),
     });
     return {
@@ -200,6 +212,7 @@ describe('extra tools', () => {
       searches,
       callCalls,
       browserCalls,
+      browserNavCalls,
       events,
     };
   }
@@ -1101,6 +1114,44 @@ describe('extra tools', () => {
     await expect(unavailable.run('browser', { action: 'url' }, 'C:/work')).resolves.toBe(
       'the browser is unavailable',
     );
+  });
+
+  it('emits browser.activity after a navigate and carries the thread mode', async () => {
+    // A thread in full auto, so the navigate carries the mode the desktop needs.
+    // The tool context has no threadId, so the mode is resolved from the cwd.
+    ctx.repos.projects.add({
+      id: 'prj_b',
+      name: 'beta',
+      path: 'C:/work/beta',
+      defaultBranch: 'main',
+      createdAt: ISO,
+    });
+    ctx.repos.threads.create({
+      id: 'thr_b',
+      projectId: 'prj_b',
+      parentThreadId: null,
+      title: 'beta thread',
+      providerId: 'prv_x',
+      modelId: 'model-x',
+      executionMode: 'work',
+      permissionMode: 'full-auto',
+      status: 'idle',
+      worktreePath: 'C:/work/beta-wt',
+      branch: 'tuffcode/thr_b',
+      baseBranch: 'main',
+      createdAt: ISO,
+      updatedAt: ISO,
+    });
+    const h = harness({
+      browserNavigate: async (url) => ({ url, title: 'Example' }),
+    });
+    const result = await h.runResult(
+      'browser',
+      { action: 'navigate', url: 'https://example.test' },
+      'C:/work/beta-wt',
+    );
+    expect(result.output).toBe('browser navigate https://example.test (Example)');
+    expect(h.browserNavCalls).toEqual([{ url: 'https://example.test', mode: 'full-auto' }]);
   });
 
   it('labels the first line of every browser read as untrusted', async () => {

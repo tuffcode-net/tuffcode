@@ -284,6 +284,11 @@ export const ServerEventSchema = z.discriminatedUnion('type', [
     'browser.takeover',
     z.object({ threadId: IdSchema, active: z.boolean() }),
   ),
+  /** The agent drove the built-in browser; the pane opens the dock so the user can watch. */
+  serverEvent(
+    'browser.activity',
+    z.object({ threadId: IdSchema, action: z.string() }),
+  ),
   /** Discovered commands changed; the palette drops its cache and refetches. */
   serverEvent('commands.updated', z.object({})),
   /** Discovered skills changed; the palette drops its cache and refetches. */

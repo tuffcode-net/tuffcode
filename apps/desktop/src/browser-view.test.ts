@@ -63,6 +63,33 @@ describe('browserNavigationDecision', () => {
     ).resolves.toBe('approve');
   });
 
+  it('lets full auto through a private origin without approval', async () => {
+    for (const url of [
+      'http://localhost:5173',
+      'http://192.168.1.20:8080/',
+      'http://[::1]:4310/',
+    ]) {
+      await expect(
+        browserNavigationDecision(url, policy(), publicLookup, NOW, 'full-auto'),
+        url,
+      ).resolves.toBe('allow');
+    }
+    // A public name that resolves into the LAN is still private, but full auto allows it.
+    await expect(
+      browserNavigationDecision('http://lan.example.com/', policy(), lanLookup, NOW, 'full-auto'),
+    ).resolves.toBe('allow');
+    // The deny list still wins over full auto.
+    await expect(
+      browserNavigationDecision(
+        'http://localhost:5173',
+        policy({ deniedOrigins: ['http://localhost:5173'] }),
+        publicLookup,
+        NOW,
+        'full-auto',
+      ),
+    ).resolves.toBe('deny');
+  });
+
   it('lets the allow list through and the deny list wins over it', async () => {
     await expect(
       browserNavigationDecision(
