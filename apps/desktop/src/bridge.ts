@@ -1,12 +1,11 @@
 import type { Logger } from '@tuffcode/shared';
 // This module is bundled into the sandboxed preload, so it must not import a workspace
 // package at runtime: a preload cannot resolve node_modules. Types only, which erase.
+import type { PermissionMode } from '@tuffcode/contracts';
 import type { SecretStore, SecretsStatus } from './secrets';
 
 export type { SecretsMode, SecretsStatus } from './secrets';
-
-/** The thread's permission mode, mirroring `PermissionMode` in @tuffcode/contracts. */
-export type PermissionMode = 'read-only' | 'ask' | 'accept-edits' | 'full-auto';
+export type { PermissionMode };
 
 export interface BootstrapInfo {
   port: number;

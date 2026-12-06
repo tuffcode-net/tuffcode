@@ -95,10 +95,13 @@ No dependency or lockfile edit.
 
 ## Commands run and tails
 
+All counts below are from the final commit; the file-scan count is 895 (one new test file
+segment added the audit itself).
+
 ```
 $ pnpm check
 Found 104 warnings and 0 errors.
-check-emdash: clean (894 files scanned)
+check-emdash: clean (895 files scanned)
 ```
 
 The 104 lint warnings are pre-existing (e2e console statements, preserve-caught-error in
@@ -110,7 +113,7 @@ $ npx vitest run packages/server/src/browser packages/server/src/tools/extra.tes
     packages/adapters/src/claude/tuffcode-tools.test.ts apps/desktop/src/bridge.test.ts \
     apps/desktop/src/browser-view.test.ts
  Test Files  8 passed (8)
-      Tests  219 passed | 3 skipped (222)
+      Tests  221 passed | 3 skipped (224)
 ```
 
 ```
@@ -119,15 +122,45 @@ $ npx vitest run apps/web/src/rpc/client.test.ts packages/contracts
       Tests  91 passed (91)
 ```
 
-New tests:
+New / updated tests:
 - packages/server/src/browser/policy.test.ts: full auto allows a private origin; the
   other modes still ask; read-only still denies.
 - apps/desktop/src/browser-view.test.ts: full auto allows loopback/RFC1918/link-local and
   a public name that resolves into the LAN; the deny list still wins over full auto.
 - apps/desktop/src/bridge.test.ts: `parseBrowserCall` carries a valid mode and drops an
   invalid one.
-- packages/server/src/tools/extra.test.ts: a navigate carries the thread's mode
-  (resolved from cwd) and emits `browser.activity`.
+- packages/server/src/tools/extra.test.ts: a navigate carries the thread's mode AND
+  asserts the `browser.activity` event is emitted (the harness now threads a threadId
+  into the tool context, since `signalActivity` no-ops without one). A second test covers
+  a read action and the suppression case (no threadId, no resolvable worktree).
+
+## Review response (round 1)
+
+An independent review flagged four issues; all are addressed in the final commit:
+
+- Test gap (VALID): the first draft's "emits browser.activity" test never inspected
+  `h.events` and, because the harness passed no threadId, the event could not fire.
+  Fixed: the harness now threads a threadId, and the test asserts the event payload.
+- `lastAgentMode` leak (VALID): a previous full-auto navigation could leak into a later
+  navigation when the server omitted the mode. Fixed: `navigate()` now uses
+  `mode ?? 'ask'` (fail closed) and a `pendingAgentMode` is reset to 'ask' once the load
+  settles; the redirect listener keeps using the in-flight mode.
+- Dock open stole the dock from a background thread (VALID): `client.ts` now opens the
+  dock only when `event.threadId` equals the active thread id.
+- Duplicated `PermissionMode` union (suggestion): `apps/desktop/src/bridge.ts` now
+  `import type { PermissionMode } from '@tuffcode/contracts'` (type-only, erased at build,
+  no runtime preload import) and re-exports it.
+- `decideBrowserOrigin` has no production caller (suggestion): a doc note now states it is
+  the reference, kept in lockstep with the desktop's live `browserNavigationDecision`.
+
+Not acted on (out of scope / reviewer error):
+- The review's "18 files, +518/-43" header and the claim that the sidebar commit 80e77dc
+  is bundled in are incorrect for this PR. The branch delta is 13 files (+403/-40) and
+  contains only this change's commits; 80e77dc is the branch base, not part of the diff.
+  The sidebar re-render point therefore does not apply to this PR.
+- "Two audit files committed": only this PR's single audit is committed. Committing the
+  audit follows AGENTS.md ("Every change ships with an audit ... No audit, no merge") and
+  the established force-add convention; it is kept.
 
 ## Verification class
 

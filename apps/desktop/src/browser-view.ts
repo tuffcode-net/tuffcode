@@ -178,9 +178,10 @@ export function createBrowserView(options: BrowserViewHostOptions): BrowserViewH
   /** A one-off approval is session-only and short, so the retry cannot be blocked. */
   const ONE_OFF_APPROVAL_MS = 5 * 60 * 1000;
 
-  // The mode of the last agent navigation, so a redirect that follows it is graded the
-  // same way. A user-initiated navigation (the URL bar) clears it back to the default.
-  let lastAgentMode: PermissionMode = 'ask';
+  // The mode of the in-flight agent navigation, remembered so a redirect that follows it
+  // is graded the same way. It is reset to the default once the load settles, so a later
+  // navigation in a different mode cannot inherit a stale full-auto from this one.
+  let pendingAgentMode: PermissionMode = 'ask';
 
   async function navigate(url: string, userInitiated: boolean, mode?: PermissionMode): Promise<void> {
     const origin = originOf(url);
@@ -188,8 +189,10 @@ export function createBrowserView(options: BrowserViewHostOptions): BrowserViewH
       deny(`only http and https addresses are allowed: ${url}`);
       throw new Error('only http and https addresses are allowed');
     }
-    const effectiveMode = userInitiated ? 'ask' : (mode ?? lastAgentMode);
-    lastAgentMode = effectiveMode;
+    // The mode is carried per call; when the server omits it, fail closed to ask rather
+    // than guessing from a previous navigation.
+    const effectiveMode = userInitiated ? 'ask' : (mode ?? 'ask');
+    pendingAgentMode = userInitiated ? 'ask' : (mode ?? 'ask');
     const decision = await decide(url, effectiveMode);
     if (decision === 'deny') {
       deny(`origin is denied: ${origin}`);
@@ -202,7 +205,13 @@ export function createBrowserView(options: BrowserViewHostOptions): BrowserViewH
     }
     // The URL bar is the user typing the origin; the request listener consumes this once.
     if (userInitiated) userUrls.add(url);
-    await contents.loadURL(url);
+    try {
+      await contents.loadURL(url);
+    } finally {
+      // The load has settled; the remembered mode no longer applies to the next
+      // navigation, so a later turn in another mode cannot inherit it.
+      pendingAgentMode = 'ask';
+    }
   }
 
   // Every main-frame request passes here, so a server redirect into the private network
@@ -216,7 +225,7 @@ export function createBrowserView(options: BrowserViewHostOptions): BrowserViewH
         return;
       }
       const origin = originOf(url);
-      void decide(url, lastAgentMode)
+      void decide(url, pendingAgentMode)
         .then((decision) => {
           if (decision === 'allow') {
             callback({});

@@ -54,11 +54,12 @@ interface HarnessOptions {
 }
 
 interface Harness {
-  run(name: string, args: Record<string, unknown>, cwd?: string): Promise<string>;
+  run(name: string, args: Record<string, unknown>, cwd?: string, threadId?: string): Promise<string>;
   runResult(
     name: ExtraToolName,
     args: Record<string, unknown>,
     cwd?: string,
+    threadId?: string,
   ): Promise<ExtraToolResult>;
   providerCalls: ProvidersUpsertInput[];
   mcpSaves: UpsertMcpWithSecretInput[];
@@ -203,9 +204,10 @@ describe('extra tools', () => {
       emit: (event) => events.push(event),
     });
     return {
-      run: async (name: ExtraToolName, args: Record<string, unknown>, cwd = 'C:/work') =>
-        (await tools.run(name, args, { cwd })).output,
-      runResult: (name, args, cwd = 'C:/work') => tools.run(name, args, { cwd }),
+      run: async (name: ExtraToolName, args: Record<string, unknown>, cwd = 'C:/work', threadId?: string) =>
+        (await tools.run(name, args, { cwd, ...(threadId === undefined ? {} : { threadId }) })).output,
+      runResult: (name, args, cwd = 'C:/work', threadId?: string) =>
+        tools.run(name, args, { cwd, ...(threadId === undefined ? {} : { threadId }) }),
       providerCalls,
       mcpSaves,
       brainAdds,
@@ -1118,7 +1120,7 @@ describe('extra tools', () => {
 
   it('emits browser.activity after a navigate and carries the thread mode', async () => {
     // A thread in full auto, so the navigate carries the mode the desktop needs.
-    // The tool context has no threadId, so the mode is resolved from the cwd.
+    // The tool context carries the threadId, as the runner provides it.
     ctx.repos.projects.add({
       id: 'prj_b',
       name: 'beta',
@@ -1149,9 +1151,53 @@ describe('extra tools', () => {
       'browser',
       { action: 'navigate', url: 'https://example.test' },
       'C:/work/beta-wt',
+      'thr_b',
     );
     expect(result.output).toBe('browser navigate https://example.test (Example)');
     expect(h.browserNavCalls).toEqual([{ url: 'https://example.test', mode: 'full-auto' }]);
+    // The activity event fires so the renderer can open the dock.
+    const activity = h.events.find((event) => event.type === 'browser.activity');
+    expect(activity).toBeDefined();
+    expect(activity?.payload).toEqual({ threadId: 'thr_b', action: 'navigate' });
+  });
+
+  it('emits browser.activity for a read action and not when no thread owns the turn', async () => {
+    ctx.repos.projects.add({
+      id: 'prj_c',
+      name: 'gamma',
+      path: 'C:/work/gamma',
+      defaultBranch: 'main',
+      createdAt: ISO,
+    });
+    ctx.repos.threads.create({
+      id: 'thr_c',
+      projectId: 'prj_c',
+      parentThreadId: null,
+      title: 'c thread',
+      providerId: 'prv_x',
+      modelId: 'model-x',
+      executionMode: 'work',
+      permissionMode: 'ask',
+      status: 'idle',
+      worktreePath: 'C:/work/c-wt',
+      branch: 'tuffcode/thr_c',
+      baseBranch: 'main',
+      createdAt: ISO,
+      updatedAt: ISO,
+    });
+    const h = harness({
+      browserRead: async () => ({ action: 'url', url: 'https://example.test/', title: 'Example' }),
+    });
+    await h.run('browser', { action: 'url' }, 'C:/work/c-wt', 'thr_c');
+    expect(h.events.find((event) => event.type === 'browser.activity')?.payload).toEqual({
+      threadId: 'thr_c',
+      action: 'url',
+    });
+
+    // No threadId and no resolvable worktree: the event is suppressed.
+    h.events.length = 0;
+    await h.run('browser', { action: 'url' }, 'C:/work/no-such-dir');
+    expect(h.events).toEqual([]);
   });
 
   it('labels the first line of every browser read as untrusted', async () => {
