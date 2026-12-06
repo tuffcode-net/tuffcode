@@ -4,6 +4,7 @@ import {
   type ExtraToolName,
   type ExtraToolResult,
   type McpTool,
+  type PermissionMode,
   type ProviderView,
   type ServerEvent,
   type Settings,
@@ -48,7 +49,7 @@ interface HarnessOptions {
   /** The read-only browser port; absent leaves the browser tool unavailable. */
   browserRead?: (action: BrowserReadAction) => Promise<BrowserReadData>;
   /** The navigate port; absent leaves navigate unavailable. */
-  browserNavigate?: (url: string, mode?: string) => Promise<{ url: string; title: string }>;
+  browserNavigate?: (url: string, mode?: PermissionMode) => Promise<{ url: string; title: string }>;
   /** The exact failure text; defaults to the generic keyring sentence. */
   secretStorageMessage?: string;
 }
@@ -67,7 +68,7 @@ interface Harness {
   searches: MemorySearchInput[];
   callCalls: { id: string; tool: string; args: Record<string, unknown> }[];
   browserCalls: BrowserReadAction[];
-  browserNavCalls: { url: string; mode?: string }[];
+  browserNavCalls: { url: string; mode?: PermissionMode }[];
   events: ServerEvent[];
 }
 
@@ -89,7 +90,7 @@ describe('extra tools', () => {
     const searches: MemorySearchInput[] = [];
     const callCalls: { id: string; tool: string; args: Record<string, unknown> }[] = [];
     const browserCalls: BrowserReadAction[] = [];
-    const browserNavCalls: { url: string; mode?: string }[] = [];
+    const browserNavCalls: { url: string; mode?: PermissionMode }[] = [];
     const events: ServerEvent[] = [];
     const settings: Settings = { ...DEFAULT_SETTINGS, ...options.settings };
 
@@ -196,7 +197,7 @@ describe('extra tools', () => {
       ...(options.browserNavigate === undefined
         ? {}
         : {
-            browserNavigate: (url: string, mode?: string) => {
+            browserNavigate: (url: string, mode?: PermissionMode) => {
               browserNavCalls.push({ url, mode });
               return options.browserNavigate?.(url, mode) ?? Promise.reject(new Error('no browser'));
             },

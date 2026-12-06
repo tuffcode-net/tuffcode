@@ -350,7 +350,7 @@ export function createRpcClient(options: RpcClientOptions): RpcClient {
         // The agent is driving the browser; open the dock so the user can watch.
         // Only for the active thread: a subagent in another thread must not yank the
         // dock over the view the user is reading.
-        if (event.threadId !== null && event.threadId === useAppStore.getState().activeThreadId) {
+        if (event.threadId === useAppStore.getState().activeThreadId) {
           requestInspectorTab('browser');
         }
         break;
