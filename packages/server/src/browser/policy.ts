@@ -35,10 +35,9 @@ export interface BrowserOriginRequest {
  * origin still asks unless the user typed that origin in the pane or an approval is
  * live. Read-only denies agent navigation into the private network outright.
  *
- * This is the documented, mode-aware reference for the rule, kept in lockstep with the
- * desktop's `browserNavigationDecision` (apps/desktop/src/browser-view.ts), which is the
- * live gate that actually raises the approval card. Do not assume this function is the
- * authority at runtime; the two must stay in sync.
+ * The server decides with this function (`server.ts`); the desktop mirrors the
+ * rule (`browserNavigationDecision`) as its own last line of defence and raises
+ * the approval card, so the two must stay in sync.
  */
 export async function decideBrowserOrigin(
   request: BrowserOriginRequest,
@@ -58,11 +57,7 @@ export async function decideBrowserOrigin(
 }
 
 /** True while a remembered approval for this exact origin has not expired. */
-export function hasActiveApproval(
-  settings: BrowserSettings,
-  origin: string,
-  now: number,
-): boolean {
+export function hasActiveApproval(settings: BrowserSettings, origin: string, now: number): boolean {
   return settings.approvals.some(
     (approval) => approval.origin === origin && approvalActive(approval, now),
   );

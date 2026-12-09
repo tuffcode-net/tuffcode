@@ -8,6 +8,7 @@ import {
   type BrowserHostLookup,
 } from '@tuffcode/shared';
 import type { PermissionMode } from '@tuffcode/contracts';
+import { viewport } from './browser-cdp';
 import type {
   BrowserApprovalDecision,
   BrowserApprovalRequest,
@@ -19,6 +20,39 @@ import type {
   BrowserViewBounds,
   BrowserViewState,
 } from './bridge';
+
+/**
+ * The protocol channel for the page. Electron detaches its debugger when DevTools
+ * opens, and `attach` throws while DevTools holds the target, so the agent refuses
+ * with a reason that names the fix instead of a raw protocol error. DevTools is the
+ * user's session: the agent never detaches or closes it behind them.
+ */
+export async function sendCdp(
+  target: {
+    isAttached(): boolean;
+    attach(version?: string): void;
+    detach(): void;
+    sendCommand(method: string, params?: unknown): Promise<unknown>;
+  },
+  method: string,
+  params?: Record<string, unknown>,
+): Promise<unknown> {
+  if (!target.isAttached()) {
+    try {
+      target.attach('1.3');
+    } catch {
+      throw new Error('close DevTools to let the agent drive this page');
+    }
+  }
+  return target.sendCommand(method, params ?? {});
+}
+
+/** `Page.captureScreenshot` answers `{ data }`; anything else is an empty capture. */
+function readScreenshot(value: unknown): string | null {
+  if (typeof value !== 'object' || value === null || !('data' in value)) return null;
+  const data: unknown = value.data;
+  return typeof data === 'string' ? data : null;
+}
 
 const systemLookup: BrowserHostLookup = async (hostname) =>
   (await lookup(hostname, { all: true, verbatim: true })).map((entry) => entry.address);
@@ -183,33 +217,47 @@ export function createBrowserView(options: BrowserViewHostOptions): BrowserViewH
   // navigation in a different mode cannot inherit a stale full-auto from this one.
   let pendingAgentMode: PermissionMode = 'ask';
 
-  async function navigate(url: string, userInitiated: boolean, mode?: PermissionMode): Promise<void> {
+  /**
+   * One navigation. `userInitiated` is the pane's URL bar (the user typed the origin);
+   * `approved` is the server's mode-aware origin policy answering `allow` for an agent
+   * navigation, so the initial URL is not asked about twice; `mode` grades the
+   * redirects that follow during this load, which only the desktop observes.
+   * Every navigation consumes the one-shot entry the request listener reads, so
+   * the private-host rule still applies to every later redirect and link click.
+   */
+  async function navigate(
+    url: string,
+    access: { userInitiated?: boolean; approved?: boolean; mode?: PermissionMode } = {},
+  ): Promise<void> {
     const origin = originOf(url);
     if (origin === null) {
       deny(`only http and https addresses are allowed: ${url}`);
       throw new Error('only http and https addresses are allowed');
     }
     // The mode is carried per call; when the server omits it, fail closed to ask rather
-    // than guessing from a previous navigation.
-    const effectiveMode = userInitiated ? 'ask' : (mode ?? 'ask');
-    pendingAgentMode = userInitiated ? 'ask' : (mode ?? 'ask');
-    const decision = await decide(url, effectiveMode);
-    if (decision === 'deny') {
-      deny(`origin is denied: ${origin}`);
-      throw new Error(`navigation denied for ${origin}`);
-    }
-    if (decision === 'approve' && !userInitiated) {
-      pending = { origin, url };
-      options.onApproval?.({ origin, url });
-      throw new Error(`approval required for ${origin}`);
-    }
-    // The URL bar is the user typing the origin; the request listener consumes this once.
-    if (userInitiated) userUrls.add(url);
+    // than guessing from a previous navigation. The deny list is always authoritative,
+    // including for a server-approved navigation: the server can be stale, and this is
+    // the desktop's own last line of defence. `approved` only downgrades an `approve`
+    // answer for this initial URL, never a `deny`.
+    const effectiveMode = access.userInitiated === true ? 'ask' : (access.mode ?? 'ask');
+    pendingAgentMode = effectiveMode;
     try {
+      const decision = await decide(url, effectiveMode);
+      if (decision === 'deny') {
+        deny(`origin is denied: ${origin}`);
+        throw new Error(`navigation denied for ${origin}`);
+      }
+      if (decision === 'approve' && access.userInitiated !== true && access.approved !== true) {
+        pending = { origin, url };
+        options.onApproval?.({ origin, url });
+        throw new Error(`approval required for ${origin}`);
+      }
+      // The request listener consumes this once, so the retry cannot be blocked.
+      userUrls.add(url);
       await contents.loadURL(url);
     } finally {
-      // The load has settled; the remembered mode no longer applies to the next
-      // navigation, so a later turn in another mode cannot inherit it.
+      // The navigation is over, refused or settled; the remembered mode must not
+      // apply to the next request, or a later turn in another mode inherits it.
       pendingAgentMode = 'ask';
     }
   }
@@ -270,7 +318,11 @@ export function createBrowserView(options: BrowserViewHostOptions): BrowserViewH
   function apply(): void {
     if (disposed) return;
     const visible =
-      bounds !== null && !obscured && bounds.width > 0 && bounds.height > 0 && !options.window.isDestroyed();
+      bounds !== null &&
+      !obscured &&
+      bounds.width > 0 &&
+      bounds.height > 0 &&
+      !options.window.isDestroyed();
     if (bounds !== null) {
       // The renderer reports CSS pixels, which are DIPs; this is the single conversion.
       view.setBounds({
@@ -289,19 +341,45 @@ export function createBrowserView(options: BrowserViewHostOptions): BrowserViewH
   }
 
   const page: BrowserPage = {
-    loadURL: (url, mode) => navigate(url, false, mode),
+    loadURL: (url, access) =>
+      navigate(url, { approved: access?.approved === true, mode: access?.mode }),
     getURL: () => contents.getURL(),
     getTitle: () => contents.getTitle(),
     isLoading: () => contents.isLoading(),
     canGoBack: () => contents.canGoBack(),
     canGoForward: () => contents.canGoForward(),
     on,
-    evaluate: (script) => contents.executeJavaScript(script, true),
+    cdp: () => ({
+      sendCommand: (method, params) =>
+        sendCdp(contents.debugger, method, params) as Promise<unknown>,
+    }),
+    capture: async () => {
+      // The protocol capture is a PNG of the visible viewport, so the model sees what
+      // the user sees. It never becomes a file and never reaches the log.
+      const shot = await sendCdp(contents.debugger, 'Page.captureScreenshot', { format: 'png' });
+      const data = readScreenshot(shot);
+      // The size is descriptive only, so a failed layout read must not lose the shot.
+      const size = await viewport({
+        sendCommand: (method, params) =>
+          sendCdp(contents.debugger, method, params) as Promise<unknown>,
+      }).catch(() => null);
+      return {
+        data: data ?? '',
+        mediaType: 'image/png',
+        width: size?.width ?? 0,
+        height: size?.height ?? 0,
+      };
+    },
     consoleEntries: () => [...consoleEntries],
     requestEntries: () => [...requestEntries],
     destroy: () => {
       if (!disposed) {
         disposed = true;
+        try {
+          if (contents.debugger.isAttached()) contents.debugger.detach();
+        } catch {
+          // A destroyed contents has no debugger left to detach.
+        }
         contents.close();
       }
     },
@@ -339,7 +417,7 @@ export function createBrowserView(options: BrowserViewHostOptions): BrowserViewH
 
   return {
     page: () => page,
-    navigateAsUser: (url) => navigate(url, true),
+    navigateAsUser: (url) => navigate(url, { userInitiated: true }),
     decideApproval,
     clearCookies: () => contents.session.clearStorageData({ storages: ['cookies'] }),
     setBounds: (next) => {
@@ -357,6 +435,8 @@ export function createBrowserView(options: BrowserViewHostOptions): BrowserViewH
       visible: bounds !== null && !obscured && bounds.width > 0 && bounds.height > 0,
       obscured,
       bounds,
+      pageUrl: disposed ? '' : contents.getURL(),
+      pageTitle: disposed ? '' : contents.getTitle(),
       denial,
       approval: pending,
     }),

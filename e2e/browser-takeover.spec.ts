@@ -69,7 +69,25 @@ test('refuses agent clicks while the user owns the page and restores them on rel
     await openDock(page, 'browser');
 
     await sendMessage(page, 'browser-takeover-prepare');
+    // The lease page is loopback, so the origin card gates it even in full auto. Answering
+    // the card is what loads the page the agent then snapshots.
+    await expect(page.getByTestId('browser-approval')).toBeVisible({ timeout: 30_000 });
+    await page.getByTestId('browser-approval-remember').click();
     await expectAssistantText(page, 'Prepared.');
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(async () => {
+            // The preload surface is typed in the renderer, not in the e2e project.
+            const holder = window as unknown as {
+              tuffcode?: { browserView?: { getState(): Promise<{ pageUrl: string } | null> } };
+            };
+            const state = await holder.tuffcode?.browserView?.getState();
+            return state?.pageUrl ?? '';
+          }),
+        { timeout: 30_000 },
+      )
+      .toContain('/lease');
 
     const events = async (): Promise<string> => {
       const threads = (await rpc.request('threads.list', {})) as { id: string }[];

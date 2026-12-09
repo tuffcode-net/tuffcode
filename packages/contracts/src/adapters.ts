@@ -248,6 +248,11 @@ export interface ExtraToolResult {
   output: string;
   isError: boolean;
   retryable?: boolean;
+  /**
+   * Images this tool produced, carried to the model in the same turn only. A screenshot
+   * of a signed-in page is as sensitive as a secret: never persisted, never logged.
+   */
+  images?: ToolResultImage[];
 }
 
 export type ExtraToolRunner = (
@@ -340,6 +345,12 @@ export interface BrowserRefEntry {
   submit: boolean;
   password: boolean;
   form: boolean;
+  /** The exact backend node the snapshot named, so an action can re-resolve identity. */
+  backendId?: number;
+  /** The frame the snapshot node lived in, when the protocol reported one. */
+  frameId?: string;
+  /** True when the snapshot could not read DOM risk flags and graded every ref risky. */
+  unclassified?: boolean;
 }
 
 /**
@@ -354,6 +365,11 @@ export const browserRefRegistry = {
   remember(entries: readonly BrowserRefEntry[]): void {
     browserRefEntries.clear();
     for (const entry of entries) browserRefEntries.set(entry.ref, entry);
+  },
+  /** The stored snapshot entry for one ref, so execution can revalidate identity and risk. */
+  entry(ref: number): BrowserRefEntry | undefined {
+    const found = browserRefEntries.get(ref);
+    return found === undefined ? undefined : { ...found };
   },
   risk(ref: number): 'safe' | 'risky' | 'unknown' {
     const entry = browserRefEntries.get(ref);

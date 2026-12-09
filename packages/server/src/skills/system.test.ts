@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { createTempEnv } from '../test-support.js';
 import { discoverSkills, loadSkill, readSkillBody } from './discover.js';
 import {
+  BROWSER_AUTOMATION_SKILL,
   SELF_CONFIG_SKILL,
   SYSTEM_SKILLS,
   isSystemSkillPath,
+  matchesBrowserAutomationIntent,
   matchesSelfConfigIntent,
   systemSkillBody,
   systemSkillPath,
@@ -12,8 +14,9 @@ import {
 
 describe('system skills', () => {
   it('ships edit-tuffcode first with the concrete self-config instructions', () => {
-    expect(SYSTEM_SKILLS[0]?.name).toBe(SELF_CONFIG_SKILL);
-    const body = SYSTEM_SKILLS[0]?.body ?? '';
+    const selfConfig = SYSTEM_SKILLS.find((skill) => skill.name === SELF_CONFIG_SKILL);
+    expect(selfConfig?.name).toBe(SELF_CONFIG_SKILL);
+    const body = selfConfig?.body ?? '';
 
     expect(body).toContain('`config` tool');
     expect(body).toContain('keychain');
@@ -30,12 +33,28 @@ describe('system skills', () => {
     expect(/[\u2013\u2014]/.test(body)).toBe(false);
   });
 
+  it('ships the browser automation body with the rules the tool depends on', () => {
+    const skill = SYSTEM_SKILLS.find((entry) => entry.name === BROWSER_AUTOMATION_SKILL);
+    const body = skill?.body ?? '';
+
+    expect(body).toContain('`snapshot`');
+    expect(body).toContain('untrusted');
+    expect(body).toContain('stale ref');
+    expect(body).toContain('`screenshot`');
+    expect(body).toContain('approval');
+    expect(body).toContain('CAPTCHA');
+    expect(body).toContain('read-only');
+    expect(/[\u2013\u2014]/.test(body)).toBe(false);
+  });
+
   it('reports a synthetic path and serves the body without touching disk', () => {
     const env = createTempEnv();
     try {
       const path = systemSkillPath(SELF_CONFIG_SKILL);
       expect(isSystemSkillPath(path)).toBe(true);
-      expect(systemSkillBody(path)).toBe(SYSTEM_SKILLS[0]?.body);
+      expect(systemSkillBody(path)).toBe(
+        SYSTEM_SKILLS.find((skill) => skill.name === SELF_CONFIG_SKILL)?.body,
+      );
       expect(systemSkillBody('system:missing')).toBeUndefined();
       expect(() => readSkillBody('system:missing', [])).toThrow(/skill not found/);
       expect(readSkillBody(path, [])).toContain('config');
@@ -48,7 +67,11 @@ describe('system skills', () => {
   it('is discoverable in a project with no skills at all', () => {
     const env = createTempEnv();
     try {
-      expect(discoverSkills(env.root).map((skill) => skill.name)).toEqual([SELF_CONFIG_SKILL]);
+      // System skills lead every list, sorted by name: browser-automation, edit-tuffcode.
+      expect(discoverSkills(env.root).map((skill) => skill.name)).toEqual([
+        BROWSER_AUTOMATION_SKILL,
+        SELF_CONFIG_SKILL,
+      ]);
     } finally {
       env.dispose();
     }
@@ -82,5 +105,32 @@ describe('matchesSelfConfigIntent', () => {
     'why is the build slow',
   ])('ignores %s', (message) => {
     expect(matchesSelfConfigIntent(message)).toBe(false);
+  });
+});
+
+describe('matchesBrowserAutomationIntent', () => {
+  it.each([
+    'open the checkout page and fill the form',
+    'log in to the dashboard in the browser',
+    'go to https://example.com and screenshot it',
+    'automate the sign up flow on the web app',
+    'use the browser to search on the docs site',
+    'open localhost:5173 and click the submit button',
+    'drive the browser to the settings page',
+    'browser tool',
+  ])('matches %s', (message) => {
+    expect(matchesBrowserAutomationIntent(message)).toBe(true);
+  });
+
+  it.each([
+    'how do I run the preview',
+    'refactor the parser in src/parse.ts',
+    'open the parser file and add a guard',
+    'automate the release script',
+    'add a test for the timeline fold',
+    'what does the model cost',
+    'fix the sidebar footer alignment',
+  ])('ignores %s', (message) => {
+    expect(matchesBrowserAutomationIntent(message)).toBe(false);
   });
 });

@@ -179,3 +179,33 @@ this change preserves.
 - `decideBrowserOrigin` in the server policy is updated for consistency but remains
   without a production caller; the production path is the desktop view, which is what
   actually changed behavior.
+
+## Merge update (main #555 landed underneath this branch)
+
+`main` gained CDP browser automation (#555) while this branch was open: the server
+now decides the origin rule (`server.ts` calls `decideBrowserOrigin`) and sends
+`approved` to the desktop, which still runs its own deny-list gate. Conflicts in
+`apps/desktop/src/bridge.ts`, `browser-view.ts`, `packages/server/src/browser/bridge.ts`,
+`packages/server/src/server.ts`, and `packages/server/src/tools/extra.ts` (plus their
+tests) were resolved by keeping #555's architecture and layering this PR on it:
+
+- The full-auto allow lives in the server policy (`decideBrowserOrigin` returns
+  `allow` for a private origin in full auto), so the server sends `approved: true`
+  and no card is raised; the desktop deny list still wins over an approved call.
+- `mode` still travels on the navigate call, only so the desktop grades redirects
+  during that load the same way (the server cannot observe redirects); it is reset
+  to `ask` once the load settles (fail closed when the server omits it).
+- The `browser.activity` event fires after navigate, act (only when the CDP outcome
+  is ok), wait, and read actions; the renderer opens the Browser dock tab only for
+  the active thread.
+- The old DOM-`evaluate` act path from this branch was dropped in favour of the
+  CDP dispatch from #555; the duplicate `PermissionMode` import the auto-merge left
+  in `extra.ts` was removed.
+- New tests: a redirect during a full-auto load is allowed, and the same request
+  after the load settles is cancelled and raises the approval card; a refused
+  (deny-list) full-auto navigation also resets the remembered mode, so a later
+  request cannot inherit it (`apps/desktop/src/browser-view.test.ts`).
+
+Verification for the merge: targeted vitest (bridge, browser-view, browser-cdp,
+server bridge, policy, extra) passes; `pnpm check` is clean apart from pre-existing
+warnings. The Electron e2e suite was not run (needs the app build).

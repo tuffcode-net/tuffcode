@@ -47,7 +47,8 @@ export interface BrowserPaneProps {
 export function BrowserPane({ initialUrl }: BrowserPaneProps) {
   // The native view needs the desktop bridge surface; a browser tab and a paired phone
   // have none, so they keep the iframe (see browser-mode.ts).
-  const view = browserPaneMode(window.tuffcode) === 'view' ? window.tuffcode?.browserView : undefined;
+  const view =
+    browserPaneMode(window.tuffcode) === 'view' ? window.tuffcode?.browserView : undefined;
   const rpc = useRpc();
   const takeover = useAppStore((state) => state.browserTakeover);
   const threadId = useAppStore((state) => state.activeThreadId);
@@ -61,6 +62,8 @@ export function BrowserPane({ initialUrl }: BrowserPaneProps) {
   const [draft, setDraft] = useState(initialUrl ?? '');
   const [error, setError] = useState<string | null>(null);
   const [denial, setDenial] = useState<string | null>(null);
+  /** The URL the native view is actually showing, reported by main. */
+  const [viewUrl, setViewUrl] = useState<string | null>(null);
   const [approval, setApproval] = useState<BrowserApprovalRequest | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const surfaceRef = useRef<HTMLDivElement>(null);
@@ -109,7 +112,42 @@ export function BrowserPane({ initialUrl }: BrowserPaneProps) {
     [rpc, threadId],
   );
   const current = index >= 0 ? (history[index] ?? null) : null;
+  /** The native surface (or iframe) is on screen once the pane or the view has a page. */
+  const surfaceShown = current !== null || viewUrl !== null;
   const settings = useAppStore((state) => state.settings);
+
+  /**
+   * The native view's own page. The agent can navigate without the pane's URL bar, so the
+   * pane mirrors the view state instead of treating its own history as the page. Without
+   * this the surface stays unmounted on an agent-only navigation, its bounds are never
+   * reported, and the native view is 0x0: real input then lands outside the page.
+   */
+  useEffect(() => {
+    if (view === undefined) return;
+    let disposed = false;
+    let lastUrl = '';
+    const sync = (): void => {
+      void view.getState().then(
+        (state) => {
+          if (disposed || state === null) return;
+          const url = state.pageUrl;
+          if (typeof url !== 'string' || url.length === 0 || url === lastUrl) return;
+          lastUrl = url;
+          setViewUrl(url);
+          // Mirror an agent-only navigation into the address bar when the user has
+          // not typed anything there, so the pane reads as the page it is showing.
+          setDraft((existing) => (existing.length === 0 ? url : existing));
+        },
+        () => undefined,
+      );
+    };
+    sync();
+    const timer = setInterval(sync, 700);
+    return () => {
+      disposed = true;
+      clearInterval(timer);
+    };
+  }, [view]);
 
   const navigate = useCallback(
     (raw: string) => {
@@ -144,16 +182,19 @@ export function BrowserPane({ initialUrl }: BrowserPaneProps) {
 
   function reload(): void {
     if (view !== undefined) {
-      if (current !== null) view.navigate(current);
+      const target = current ?? viewUrl;
+      if (target !== null) view.navigate(target);
       return;
     }
     setReloadKey((value) => value + 1);
   }
 
   // The renderer reports CSS pixels, which are DIPs; main converts once before
-  // applying them. Resize, dock drag and zoom all surface as a new rect.
+  // applying them. Resize, dock drag and zoom all surface as a new rect. The effect
+  // keys on the surface appearing, not on each URL, so a navigation does not zero
+  // the bounds that were just reported for the same surface.
   useEffect(() => {
-    if (view === undefined || current === null) return;
+    if (view === undefined || !surfaceShown) return;
     const surface = surfaceRef.current;
     if (surface === null) return;
     const report = (): void => {
@@ -171,7 +212,7 @@ export function BrowserPane({ initialUrl }: BrowserPaneProps) {
       window.removeEventListener('scroll', report, true);
       view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
     };
-  }, [view, current]);
+  }, [view, surfaceShown]);
 
   useEffect(() => {
     if (view === undefined) return;
@@ -212,10 +253,7 @@ export function BrowserPane({ initialUrl }: BrowserPaneProps) {
     return () => unsubscribe?.();
   }, [view]);
 
-  async function answerApproval(
-    decision: 'allow' | 'deny',
-    remember: boolean,
-  ): Promise<void> {
+  async function answerApproval(decision: 'allow' | 'deny', remember: boolean): Promise<void> {
     const request = approval;
     if (request === null) return;
     setApproval(null);
@@ -258,8 +296,17 @@ export function BrowserPane({ initialUrl }: BrowserPaneProps) {
 
   return (
     <div data-testid="browser-pane" className="flex h-full min-h-0 flex-col">
-      <form onSubmit={submit} className="flex shrink-0 items-center gap-1 border-b border-border p-2">
-        <IconButton icon={ArrowLeft} label="Back" size="sm" disabled={index <= 0} onClick={() => step(-1)} />
+      <form
+        onSubmit={submit}
+        className="flex shrink-0 items-center gap-1 border-b border-border p-2"
+      >
+        <IconButton
+          icon={ArrowLeft}
+          label="Back"
+          size="sm"
+          disabled={index <= 0}
+          onClick={() => step(-1)}
+        />
         <IconButton
           icon={ArrowRight}
           label="Forward"
@@ -271,7 +318,7 @@ export function BrowserPane({ initialUrl }: BrowserPaneProps) {
           icon={RotateCw}
           label="Reload"
           size="sm"
-          disabled={current === null}
+          disabled={current === null && viewUrl === null}
           onClick={reload}
         />
         <Input
@@ -306,9 +353,12 @@ export function BrowserPane({ initialUrl }: BrowserPaneProps) {
           icon={ExternalLink}
           label="Open in your browser"
           size="sm"
-          disabled={current === null || window.tuffcode?.openExternal === undefined}
+          disabled={
+            (current === null && viewUrl === null) || window.tuffcode?.openExternal === undefined
+          }
           onClick={() => {
-            if (current !== null) window.tuffcode?.openExternal?.(current);
+            const target = current ?? viewUrl;
+            if (target !== null) window.tuffcode?.openExternal?.(target);
           }}
         />
       </form>
@@ -360,15 +410,19 @@ export function BrowserPane({ initialUrl }: BrowserPaneProps) {
           </div>
         </div>
       ) : null}
-      {current === null ? (
+      {current === null && viewUrl === null ? (
         <div className="flex flex-1 items-center justify-center p-6">
-          <EmptyState icon={Globe} title="Browse the web" description="Type a URL to open a site. Local dev servers work too." />
+          <EmptyState
+            icon={Globe}
+            title="Browse the web"
+            description="Type a URL to open a site. Local dev servers work too."
+          />
         </div>
       ) : view === undefined ? (
         <>
           <iframe
-            key={`${current}#${reloadKey}`}
-            src={current}
+            key={`${current ?? viewUrl}#${reloadKey}`}
+            src={current ?? viewUrl ?? ''}
             title="Browser"
             data-testid="browser-frame"
             sandbox="allow-scripts allow-forms allow-same-origin"
@@ -376,7 +430,8 @@ export function BrowserPane({ initialUrl }: BrowserPaneProps) {
             className="min-h-0 w-full flex-1 border-0 bg-white"
           />
           <p className="shrink-0 border-t border-border px-3 py-1 text-2xs text-muted-foreground">
-            A blank page usually means the site does not allow embedding. Open it in your browser instead.
+            A blank page usually means the site does not allow embedding. Open it in your browser
+            instead.
           </p>
         </>
       ) : (

@@ -2,6 +2,8 @@ import type { Logger } from '@tuffcode/shared';
 // This module is bundled into the sandboxed preload, so it must not import a workspace
 // package at runtime: a preload cannot resolve node_modules. Types only, which erase.
 import type { PermissionMode } from '@tuffcode/contracts';
+import { SNAPSHOT_NODE_LIMIT, performAction, snapshotAccessibility, waitFor } from './browser-cdp';
+import type { Cdp } from './browser-cdp';
 import type { SecretStore, SecretsStatus } from './secrets';
 
 export type { SecretsMode, SecretsStatus } from './secrets';
@@ -117,6 +119,12 @@ export interface BrowserViewState {
   visible: boolean;
   obscured: boolean;
   bounds: BrowserViewBounds | null;
+  /**
+   * The page the native view is showing, so the pane can mount its surface when the agent
+   * navigated without the URL bar. Empty when no page has loaded yet.
+   */
+  pageUrl: string;
+  pageTitle: string;
   /** The last denied window.open or permission request, for the pane's banner. */
   denial: string | null;
   /** A private navigation waiting on the approval card, if any. */
@@ -352,7 +360,9 @@ export function parsePickFileRequest(value: unknown): PickFileRequest | null {
   const record = value as Record<string, unknown>;
   const raw = Array.isArray(record['extensions']) ? record['extensions'] : [];
   const extensions = raw
-    .filter((entry): entry is string => typeof entry === 'string' && /^[A-Za-z0-9]{1,10}$/.test(entry))
+    .filter(
+      (entry): entry is string => typeof entry === 'string' && /^[A-Za-z0-9]{1,10}$/.test(entry),
+    )
     .slice(0, 10);
   if (extensions.length === 0) return null;
   const title = typeof record['title'] === 'string' ? record['title'].slice(0, 80) : undefined;
@@ -570,7 +580,6 @@ export function attachSecretBridge(
   });
 }
 
-
 /** The page state the browser bridge reports; it never carries page content. */
 export interface BrowserState {
   url: string;
@@ -580,15 +589,49 @@ export interface BrowserState {
   canGoForward: boolean;
 }
 
-export type BrowserReadAction = 'snapshot' | 'console' | 'requests' | 'url';
+/** The read actions the browser tool uses. `screenshot` needs a vision-capable model. */
+export type BrowserReadAction = 'snapshot' | 'console' | 'requests' | 'url' | 'screenshot';
 
+/** The interaction actions, all executed as real browser input over CDP. */
+export type BrowserActAction =
+  | 'click'
+  | 'doubleClick'
+  | 'rightClick'
+  | 'hover'
+  | 'type'
+  | 'select'
+  | 'scroll'
+  | 'press';
+
+export type BrowserNodeState =
+  | 'disabled'
+  | 'checked'
+  | 'selected'
+  | 'expanded'
+  | 'pressed'
+  | 'required'
+  | 'readonly'
+  | 'invalid'
+  | 'focused'
+  | 'busy'
+  | 'modal';
+
+/** One semantic control from the accessibility tree, in document order. */
 export interface BrowserSnapshotNode {
   role: string;
   name: string;
+  /** Backend node id. The server registry stores it so an action re-resolves this exact node. */
+  backendId?: number;
+  /** The frame that owns the node; a ref is only valid inside its own frame. */
+  frameId?: string;
+  /** The live field content, redacted for a password field. */
+  value?: string;
   /** A submit control, a credential field or anything inside a form. */
   submit?: boolean;
   password?: boolean;
   form?: boolean;
+  /** The accessibility states the model needs to decide what to do next. */
+  state?: Partial<Record<BrowserNodeState, boolean>>;
 }
 
 export interface BrowserConsoleEntry {
@@ -603,32 +646,89 @@ export interface BrowserRequestEntry {
 }
 
 export type BrowserReadData =
-  | { action: 'snapshot'; url: string; title: string; nodes: BrowserSnapshotNode[]; truncated: boolean }
+  | {
+      action: 'snapshot';
+      url: string;
+      title: string;
+      nodes: BrowserSnapshotNode[];
+      truncated: boolean;
+      /**
+       * True when the DOM tree could not be read, so no node carries the submit,
+       * password or form flag. The server grades every ref in such a snapshot risky.
+       */
+      unclassified?: boolean;
+    }
   | { action: 'console'; entries: BrowserConsoleEntry[]; truncated: boolean }
   | { action: 'requests'; entries: BrowserRequestEntry[]; truncated: boolean }
-  | { action: 'url'; url: string; title: string };
+  | { action: 'url'; url: string; title: string }
+  | {
+      action: 'screenshot';
+      /** Base64 PNG, turn only: never persisted, never logged. */
+      data: string;
+      mediaType: string;
+      width: number;
+      height: number;
+      truncated: boolean;
+    };
 
-export type BrowserActAction = 'click' | 'type' | 'scroll' | 'press';
+export interface BrowserActRequest {
+  action: BrowserActAction;
+  ref: number;
+  role: string;
+  name: string;
+  text?: string;
+  key?: string;
+  /** False keeps the field's existing text instead of replacing it. */
+  replace?: boolean;
+  /** Server-supplied from the snapshot registry, never from the model. */
+  frameId?: string;
+  /** Server-supplied backend node id from the snapshot registry, for exact re-resolution. */
+  backendId?: number;
+  /**
+   * The snapshot-time risk flags the classifier graded. Execution refuses when the live
+   * node's flags differ, so a page that mutates into a form cannot ride a safe grading.
+   */
+  expectedSubmit?: boolean;
+  expectedPassword?: boolean;
+  expectedForm?: boolean;
+  expectedUnclassified?: boolean;
+}
+
+export interface BrowserActOutcome {
+  ok: boolean;
+  reason?: string;
+  role?: string;
+  name?: string;
+  frameId?: string;
+}
+
+export type BrowserWaitFor = 'load' | 'idle' | 'url' | 'title' | 'text';
+
+export interface BrowserWaitRequest {
+  for: BrowserWaitFor;
+  value?: string;
+  timeoutMs?: number;
+}
+
+export interface BrowserWaitOutcome {
+  ok: boolean;
+  reason?: string;
+  state: BrowserState;
+}
 
 export type BrowserCall =
-  | { method: 'navigate'; url: string; mode?: PermissionMode }
+  | { method: 'navigate'; url: string; approved?: boolean; mode?: PermissionMode }
   | { method: 'state' }
   | { method: 'read'; action: BrowserReadAction }
-  | {
-      method: 'act';
-      action: BrowserActAction;
-      ref: number;
-      role: string;
-      name: string;
-      text?: string;
-      key?: string;
-    };
+  | ({ method: 'act' } & BrowserActRequest)
+  | ({ method: 'wait' } & BrowserWaitRequest);
 
 export type BrowserCallResult =
   | { method: 'navigate'; url: string; title: string }
   | { method: 'state'; state: BrowserState }
   | { method: 'read'; action: BrowserReadAction; data: BrowserReadData }
-  | { method: 'act'; action: BrowserActAction; ref: number; role: string; name: string };
+  | { method: 'act'; action: BrowserActAction; ref: number; outcome: BrowserActOutcome }
+  | { method: 'wait'; outcome: BrowserWaitOutcome };
 
 export type BrowserReply =
   | { id: string; type?: 'browser.reply'; ok: true; value: BrowserCallResult }
@@ -641,17 +741,31 @@ export type BrowserPageEvent =
   | 'did-navigate-in-page'
   | 'page-title-updated';
 
-/** The Electron surface the bridge drives; a hidden BrowserWindow in production. */
+/** A captured frame, already bounded by the page adapter. */
+export interface BrowserCapture {
+  data: string;
+  mediaType: string;
+  width: number;
+  height: number;
+}
+
+/** The Electron surface the bridge drives; the same view the dock shows. */
 export interface BrowserPage {
-  loadURL(url: string, mode?: PermissionMode): Promise<void>;
+  /**
+   * `approved` means the server's origin policy already allowed this navigation.
+   * `mode` grades redirects during the load, which only the desktop observes.
+   */
+  loadURL(url: string, options?: { approved?: boolean; mode?: PermissionMode }): Promise<void>;
   getURL(): string;
   getTitle(): string;
   isLoading(): boolean;
   canGoBack(): boolean;
   canGoForward(): boolean;
   on(event: BrowserPageEvent, listener: () => void): void;
-  /** Runs one read-only script in the page and returns its JSON-safe value. */
-  evaluate(script: string): Promise<unknown>;
+  /** The DevTools protocol channel for this page, used for accessibility and input. */
+  cdp(): Cdp;
+  /** One PNG of the visible viewport, for a vision model. */
+  capture(): Promise<BrowserCapture>;
   /** Recent console messages, already bounded by the page adapter. */
   consoleEntries(): BrowserConsoleEntry[];
   /** Recent network completions, already bounded by the page adapter. */
@@ -671,9 +785,6 @@ export interface BrowserHost {
   takeover(active: boolean): void;
   dispose(): void;
 }
-
-const UNSUPPORTED_CALL_ERROR = 'Unsupported browser call.';
-const BROWSER_CALL_FAILED_ERROR = 'The browser call failed.';
 
 /** Bounds arrive from the renderer as CSS pixels, which are DIPs; round once here. */
 export function parseBrowserViewBounds(value: unknown): BrowserViewBounds | null {
@@ -765,117 +876,6 @@ export function parseBrowserApprovalRequest(value: unknown): BrowserApprovalRequ
 }
 
 /**
- * A bounded outline of the page, run inside the renderer. It returns roles and short
- * accessible names only: no HTML, no attributes, no page text beyond the label. The
- * server assigns element refs and adds the untrusted label.
- */
-const SNAPSHOT_SCRIPT = `(() => {
-  const MAX_NODES = 120;
-  const MAX_NAME = 120;
-  const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'CANVAS']);
-  const roles = {
-    H1: 'heading', H2: 'heading', H3: 'heading', H4: 'heading', H5: 'heading', H6: 'heading',
-    A: 'link', BUTTON: 'button', INPUT: 'input', TEXTAREA: 'textbox', SELECT: 'combobox',
-    IMG: 'image', P: 'text', LI: 'listitem', TABLE: 'table', FORM: 'form', NAV: 'navigation',
-    MAIN: 'main', HEADER: 'banner', FOOTER: 'contentinfo', LABEL: 'label'
-  };
-  const nodes = [];
-  let truncated = false;
-  const clean = (value) => String(value || '').replace(/\\s+/g, ' ').trim().slice(0, MAX_NAME);
-  const nameOf = (el) => clean(
-    el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('alt') || el.innerText || el.textContent
-  );
-  const walk = (el, depth) => {
-    if (nodes.length >= MAX_NODES) { truncated = true; return; }
-    if (depth > 12) return;
-    if (SKIP.has(el.tagName)) return;
-    const role = roles[el.tagName];
-    if (role !== undefined) {
-      const name = nameOf(el);
-      if (name.length > 0) {
-        nodes.push({
-          role,
-          name,
-          submit:
-            (el.tagName === 'BUTTON' && el.type === 'submit') ||
-            (el.tagName === 'INPUT' && (el.type === 'submit' || el.type === 'image')),
-          password: el.tagName === 'INPUT' && el.type === 'password',
-          form: el.form !== null && el.form !== undefined,
-        });
-      }
-    }
-    for (const child of el.children) walk(child, depth + 1);
-  };
-  if (document.body) walk(document.body, 0);
-  return { url: location.href, title: document.title, nodes, truncated };
-})()`;
-
-/**
- * Resolves a `@eN` ref against the same ordered node list the snapshot produced, then
- * acts. A ref whose role or name changed since the snapshot fails instead of clicking
- * whatever now sits at that index.
- */
-function actScript(params: Record<string, unknown>): string {
-  return `(() => {
-  const p = ${JSON.stringify(params)};
-  const MAX_NODES = 120;
-  const MAX_NAME = 120;
-  const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'CANVAS']);
-  const roles = {
-    H1: 'heading', H2: 'heading', H3: 'heading', H4: 'heading', H5: 'heading', H6: 'heading',
-    A: 'link', BUTTON: 'button', INPUT: 'input', TEXTAREA: 'textbox', SELECT: 'combobox',
-    IMG: 'image', P: 'text', LI: 'listitem', TABLE: 'table', FORM: 'form', NAV: 'navigation',
-    MAIN: 'main', HEADER: 'banner', FOOTER: 'contentinfo', LABEL: 'label'
-  };
-  const nodes = [];
-  const clean = (value) => String(value || '').replace(/\\s+/g, ' ').trim().slice(0, MAX_NAME);
-  const nameOf = (el) => clean(
-    el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('alt') || el.innerText || el.textContent
-  );
-  const walk = (el, depth) => {
-    if (nodes.length >= MAX_NODES || depth > 12) return;
-    if (SKIP.has(el.tagName)) return;
-    const role = roles[el.tagName];
-    if (role !== undefined) {
-      const name = nameOf(el);
-      if (name.length > 0) nodes.push({ role, name, el });
-    }
-    for (const child of el.children) walk(child, depth + 1);
-  };
-  if (document.body) walk(document.body, 0);
-  const node = nodes[p.ref - 1];
-  if (!node) return { ok: false, reason: 'ref @e' + p.ref + ' is not on the page; take a new snapshot' };
-  if (node.role !== p.role || node.name !== p.name) {
-    return { ok: false, reason: 'ref @e' + p.ref + ' is stale; take a new snapshot' };
-  }
-  const el = node.el;
-  try {
-    if (p.action === 'click') {
-      el.click();
-    } else if (p.action === 'scroll') {
-      el.scrollIntoView({ block: 'center' });
-    } else if (p.action === 'press') {
-      const key = p.key || 'Enter';
-      if (typeof el.focus === 'function') el.focus();
-      el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
-      el.dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true, cancelable: true }));
-    } else if (p.action === 'type') {
-      if (typeof el.focus === 'function') el.focus();
-      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-      if (setter === undefined) return { ok: false, reason: 'this element cannot be typed into' };
-      setter.call(el, p.text || '');
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      el.dispatchEvent(new Event('change', { bubbles: true }));
-    }
-  } catch (error) {
-    return { ok: false, reason: String(error && error.message ? error.message : error) };
-  }
-  return { ok: true, role: node.role, name: node.name };
-})()`;
-}
-
-/**
  * Only an absolute http(s) URL may be loaded from the bridge. A file, javascript or
  * data URL would let a caller reach beyond a page.
  */
@@ -885,23 +885,31 @@ export function parseBrowserCall(value: unknown): BrowserCall | null {
   if (record['method'] === 'state') return { method: 'state' };
   if (record['method'] === 'read') {
     const action = record['action'];
-    if (action === 'snapshot' || action === 'console' || action === 'requests' || action === 'url') {
+    if (
+      action === 'snapshot' ||
+      action === 'console' ||
+      action === 'requests' ||
+      action === 'url' ||
+      action === 'screenshot'
+    ) {
       return { method: 'read', action };
     }
     return null;
   }
   if (record['method'] === 'act') {
     const action = record['action'];
+    if (!isBrowserActAction(action)) return null;
     const ref = record['ref'];
     const role = record['role'];
     const name = record['name'];
-    if (action !== 'click' && action !== 'type' && action !== 'scroll' && action !== 'press') {
+    if (typeof ref !== 'number' || !Number.isInteger(ref) || ref < 1 || ref > SNAPSHOT_NODE_LIMIT) {
       return null;
     }
-    if (typeof ref !== 'number' || !Number.isInteger(ref) || ref < 1 || ref > 120) return null;
     if (typeof role !== 'string' || typeof name !== 'string') return null;
     const text = record['text'];
     const key = record['key'];
+    const frameId = record['frameId'];
+    const backendId = record['backendId'];
     return {
       method: 'act',
       action,
@@ -910,6 +918,47 @@ export function parseBrowserCall(value: unknown): BrowserCall | null {
       name: name.slice(0, 120),
       ...(typeof text === 'string' ? { text: text.slice(0, 4_000) } : {}),
       ...(typeof key === 'string' ? { key: key.slice(0, 32) } : {}),
+      ...(record['replace'] === false
+        ? { replace: false }
+        : record['replace'] === true
+          ? { replace: true }
+          : {}),
+      ...(typeof frameId === 'string' ? { frameId: frameId.slice(0, 64) } : {}),
+      ...(typeof backendId === 'number' && Number.isInteger(backendId) && backendId > 0
+        ? { backendId }
+        : {}),
+      ...(typeof record['expectedSubmit'] === 'boolean'
+        ? { expectedSubmit: record['expectedSubmit'] }
+        : {}),
+      ...(typeof record['expectedPassword'] === 'boolean'
+        ? { expectedPassword: record['expectedPassword'] }
+        : {}),
+      ...(typeof record['expectedForm'] === 'boolean'
+        ? { expectedForm: record['expectedForm'] }
+        : {}),
+      ...(typeof record['expectedUnclassified'] === 'boolean'
+        ? { expectedUnclassified: record['expectedUnclassified'] }
+        : {}),
+    };
+  }
+  if (record['method'] === 'wait') {
+    const condition = record['for'];
+    if (
+      condition !== 'load' &&
+      condition !== 'idle' &&
+      condition !== 'url' &&
+      condition !== 'title' &&
+      condition !== 'text'
+    ) {
+      return null;
+    }
+    const waitValue = record['value'];
+    const timeout = record['timeoutMs'];
+    return {
+      method: 'wait',
+      for: condition,
+      ...(typeof waitValue === 'string' ? { value: waitValue.slice(0, 500) } : {}),
+      ...(typeof timeout === 'number' && Number.isFinite(timeout) ? { timeoutMs: timeout } : {}),
     };
   }
   if (record['method'] !== 'navigate') return null;
@@ -920,8 +969,32 @@ export function parseBrowserCall(value: unknown): BrowserCall | null {
     mode === 'read-only' || mode === 'ask' || mode === 'accept-edits' || mode === 'full-auto'
       ? mode
       : undefined;
-  return { method: 'navigate', url: url.slice(0, 2_048), ...(parsedMode === undefined ? {} : { mode: parsedMode }) };
+  return {
+    method: 'navigate',
+    url: url.slice(0, 2_048),
+    ...(record['approved'] === true ? { approved: true } : {}),
+    ...(parsedMode === undefined ? {} : { mode: parsedMode }),
+  };
 }
+
+/** Every interaction action the bridge accepts; anything else is a malformed call. */
+const BROWSER_ACT_ACTIONS: Record<string, true> = {
+  click: true,
+  doubleClick: true,
+  rightClick: true,
+  hover: true,
+  type: true,
+  select: true,
+  scroll: true,
+  press: true,
+};
+
+function isBrowserActAction(value: unknown): value is BrowserActAction {
+  return typeof value === 'string' && BROWSER_ACT_ACTIONS[value] === true;
+}
+
+const UNSUPPORTED_CALL_ERROR = 'Unsupported browser call.';
+const BROWSER_CALL_FAILED_ERROR = 'The browser call failed.';
 
 function browserState(page: BrowserPage): BrowserState {
   return {
@@ -982,79 +1055,73 @@ export function attachBrowserBridge(
   async function runCall(call: BrowserCall): Promise<BrowserCallResult> {
     const current = ensurePage();
     if (call.method === 'state') return { method: 'state', state: browserState(current) };
-    if (call.method === 'read') {
-      if (call.action === 'url') {
-        return {
-          method: 'read',
-          action: 'url',
-          data: { action: 'url', url: current.getURL(), title: current.getTitle() },
-        };
-      }
-      if (call.action === 'console') {
-        return {
-          method: 'read',
-          action: 'console',
-          data: { action: 'console', entries: current.consoleEntries(), truncated: false },
-        };
-      }
-      if (call.action === 'requests') {
-        return {
-          method: 'read',
-          action: 'requests',
-          data: { action: 'requests', entries: current.requestEntries(), truncated: false },
-        };
-      }
-      const raw = await current.evaluate(SNAPSHOT_SCRIPT);
-      const record = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {};
-      const nodes = Array.isArray(record['nodes'])
-        ? record['nodes'].flatMap((node) => {
-            if (typeof node !== 'object' || node === null) return [];
-            const entry = node as Record<string, unknown>;
-            if (typeof entry['role'] !== 'string' || typeof entry['name'] !== 'string') return [];
-            return [
-              {
-                role: entry['role'],
-                name: entry['name'],
-                ...(entry['submit'] === true ? { submit: true } : {}),
-                ...(entry['password'] === true ? { password: true } : {}),
-                ...(entry['form'] === true ? { form: true } : {}),
-              },
-            ];
-          })
-        : [];
+    if (call.method === 'navigate') {
+      // `approved` means the server's origin policy already allowed this origin, so the
+      // view must not ask the pane a second time. An agent navigation without it is
+      // refused rather than silently raising a card the model cannot answer.
+      await current.loadURL(call.url, {
+        approved: call.approved === true,
+        ...(call.mode === undefined ? {} : { mode: call.mode }),
+      });
+      return { method: 'navigate', url: current.getURL() || call.url, title: current.getTitle() };
+    }
+    if (call.method === 'wait') {
+      const outcome = await waitFor(current.cdp(), call, () => browserState(current));
+      return { method: 'wait', outcome };
+    }
+    if (call.method === 'act') {
+      const outcome = await performAction(current.cdp(), call);
+      return { method: 'act', action: call.action, ref: call.ref, outcome };
+    }
+    if (call.action === 'url') {
       return {
         method: 'read',
-        action: 'snapshot',
+        action: 'url',
+        data: { action: 'url', url: current.getURL(), title: current.getTitle() },
+      };
+    }
+    if (call.action === 'console') {
+      return {
+        method: 'read',
+        action: 'console',
+        data: { action: 'console', entries: current.consoleEntries(), truncated: false },
+      };
+    }
+    if (call.action === 'requests') {
+      return {
+        method: 'read',
+        action: 'requests',
+        data: { action: 'requests', entries: current.requestEntries(), truncated: false },
+      };
+    }
+    if (call.action === 'screenshot') {
+      const capture = await current.capture();
+      return {
+        method: 'read',
+        action: 'screenshot',
         data: {
-          action: 'snapshot',
-          url: typeof record['url'] === 'string' ? record['url'] : current.getURL(),
-          title: typeof record['title'] === 'string' ? record['title'] : current.getTitle(),
-          nodes: nodes.slice(0, 120),
-          truncated: record['truncated'] === true || nodes.length > 120,
+          action: 'screenshot',
+          data: capture.data,
+          mediaType: capture.mediaType,
+          width: capture.width,
+          height: capture.height,
+          truncated: false,
         },
       };
     }
-    if (call.method === 'act') {
-      const raw = await current.evaluate(
-        actScript({
-          action: call.action,
-          ref: call.ref,
-          role: call.role,
-          name: call.name,
-          ...(call.text === undefined ? {} : { text: call.text }),
-          ...(call.key === undefined ? {} : { key: call.key }),
-        }),
-      );
-      const record = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {};
-      if (record['ok'] !== true) {
-        throw new Error(
-          typeof record['reason'] === 'string' ? record['reason'] : 'the browser action failed',
-        );
-      }
-      return { method: 'act', action: call.action, ref: call.ref, role: call.role, name: call.name };
-    }
-    await current.loadURL(call.url, call.mode);
-    return { method: 'navigate', url: current.getURL() || call.url, title: current.getTitle() };
+    const snapshot = await snapshotAccessibility(current.cdp());
+    return {
+      method: 'read',
+      action: 'snapshot',
+      data: {
+        action: 'snapshot',
+        url: current.getURL(),
+        title: current.getTitle(),
+        nodes: snapshot.nodes,
+        truncated: snapshot.truncated,
+        ...(snapshot.unclassified ? { unclassified: true } : {}),
+      },
+    };
   }
 
   host.on('message', (message) => {
@@ -1075,7 +1142,16 @@ export function attachBrowserBridge(
       (value) => reply({ id, type: 'browser.reply', ok: true, value }),
       (error: unknown) => {
         options.logger?.warn('browser call failed', { id, error: errorName(error) });
-        reply({ id, type: 'browser.reply', ok: false, error: BROWSER_CALL_FAILED_ERROR });
+        // The reason is the tool result the model reads, so a bare "the browser call
+        // failed" is not enough: it hides which rule refused, or which origin still
+        // needs an approval the user has to answer.
+        const reason = error instanceof Error ? error.message.trim() : '';
+        reply({
+          id,
+          type: 'browser.reply',
+          ok: false,
+          error: reason.length === 0 ? BROWSER_CALL_FAILED_ERROR : reason.slice(0, 300),
+        });
       },
     );
   });

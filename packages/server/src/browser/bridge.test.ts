@@ -192,13 +192,18 @@ describe('ref map lifetime', () => {
           action: 'snapshot',
           url: 'https://example.com/',
           title: 'Example',
-          nodes: [{ role: 'button', name: 'Send', submit: true }],
+          nodes: [{ role: 'button', name: 'Send', submit: true, backendId: 9, frameId: 'MAIN' }],
           truncated: false,
         },
       },
     });
     await snapshot;
     expect(browserRefRegistry.risk(1)).toBe('risky');
+    expect(browserRefRegistry.entry(1)).toMatchObject({
+      backendId: 9,
+      frameId: 'MAIN',
+      submit: true,
+    });
 
     const navigate = browser.call({ method: 'navigate', url: 'https://example.com/next' });
     const navigateId = fake.sent.at(-1)?.['id'];
@@ -215,6 +220,38 @@ describe('ref map lifetime', () => {
     ]);
     browser.dispose();
     expect(browserRefRegistry.risk(1)).toBe('unknown');
+  });
+
+  it('marks every ref risky and unclassified when the snapshot is unclassified', async () => {
+    const fake = fakePort();
+    const browser = createBrowserBridge(fake.port);
+    const snapshot = browser.call({ method: 'read', action: 'snapshot' });
+    const id = fake.sent.at(-1)?.['id'];
+    fake.deliver({
+      id,
+      ok: true,
+      value: {
+        method: 'read',
+        action: 'snapshot',
+        data: {
+          action: 'snapshot',
+          url: 'https://example.com/',
+          title: 'Example',
+          nodes: [{ role: 'button', name: 'Send', backendId: 9 }],
+          truncated: false,
+          unclassified: true,
+        },
+      },
+    });
+    await snapshot;
+    expect(browserRefRegistry.entry(1)).toMatchObject({
+      backendId: 9,
+      submit: true,
+      password: true,
+      form: true,
+      unclassified: true,
+    });
+    browser.dispose();
   });
 });
 

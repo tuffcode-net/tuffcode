@@ -89,6 +89,9 @@ export interface BrowserViewState {
   visible: boolean;
   obscured: boolean;
   bounds: BrowserViewBounds | null;
+  /** The page the native view is showing, so the pane can mount on an agent navigation. */
+  pageUrl: string;
+  pageTitle: string;
   denial: string | null;
   approval: BrowserApprovalRequest | null;
 }

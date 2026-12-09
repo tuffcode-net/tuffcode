@@ -4,7 +4,6 @@ import {
   type ExtraToolName,
   type ExtraToolResult,
   type McpTool,
-  type PermissionMode,
   type ProviderView,
   type ServerEvent,
   type Settings,
@@ -28,7 +27,15 @@ import {
   createExtraTools,
   parseBrowserRef,
   type ExtraToolBrain,
+  type ExtraToolDeps,
 } from './extra.js';
+
+type BrowserActInput = Parameters<NonNullable<ExtraToolDeps['browserAct']>>[0];
+type BrowserActResult = ReturnType<NonNullable<ExtraToolDeps['browserAct']>>;
+type BrowserWaitInput = Parameters<NonNullable<ExtraToolDeps['browserWait']>>[0];
+type BrowserWaitResult = ReturnType<NonNullable<ExtraToolDeps['browserWait']>>;
+type BrowserNavigateInput = Parameters<NonNullable<ExtraToolDeps['browserNavigate']>>[0];
+type BrowserNavigateResult = ReturnType<NonNullable<ExtraToolDeps['browserNavigate']>>;
 
 const ISO = '2026-11-24T10:00:00.000Z';
 
@@ -49,13 +56,22 @@ interface HarnessOptions {
   /** The read-only browser port; absent leaves the browser tool unavailable. */
   browserRead?: (action: BrowserReadAction) => Promise<BrowserReadData>;
   /** The navigate port; absent leaves navigate unavailable. */
-  browserNavigate?: (url: string, mode?: PermissionMode) => Promise<{ url: string; title: string }>;
+  browserNavigate?: (input: BrowserNavigateInput) => Promise<Awaited<BrowserNavigateResult>>;
+  /** The interaction port behind click/type/press; absent leaves actions unavailable. */
+  browserAct?: (input: BrowserActInput) => Promise<Awaited<BrowserActResult>>;
+  /** The wait port behind the wait action; absent leaves waits unavailable. */
+  browserWait?: (input: BrowserWaitInput) => Promise<Awaited<BrowserWaitResult>>;
   /** The exact failure text; defaults to the generic keyring sentence. */
   secretStorageMessage?: string;
 }
 
 interface Harness {
-  run(name: string, args: Record<string, unknown>, cwd?: string, threadId?: string): Promise<string>;
+  run(
+    name: string,
+    args: Record<string, unknown>,
+    cwd?: string,
+    threadId?: string,
+  ): Promise<string>;
   runResult(
     name: ExtraToolName,
     args: Record<string, unknown>,
@@ -68,7 +84,9 @@ interface Harness {
   searches: MemorySearchInput[];
   callCalls: { id: string; tool: string; args: Record<string, unknown> }[];
   browserCalls: BrowserReadAction[];
-  browserNavCalls: { url: string; mode?: PermissionMode }[];
+  browserNavCalls: BrowserNavigateInput[];
+  browserActCalls: BrowserActInput[];
+  browserWaitCalls: BrowserWaitInput[];
   events: ServerEvent[];
 }
 
@@ -90,7 +108,9 @@ describe('extra tools', () => {
     const searches: MemorySearchInput[] = [];
     const callCalls: { id: string; tool: string; args: Record<string, unknown> }[] = [];
     const browserCalls: BrowserReadAction[] = [];
-    const browserNavCalls: { url: string; mode?: PermissionMode }[] = [];
+    const browserNavCalls: BrowserNavigateInput[] = [];
+    const browserActCalls: BrowserActInput[] = [];
+    const browserWaitCalls: BrowserWaitInput[] = [];
     const events: ServerEvent[] = [];
     const settings: Settings = { ...DEFAULT_SETTINGS, ...options.settings };
 
@@ -99,7 +119,9 @@ describe('extra tools', () => {
       upsert: async (input): Promise<ProviderView> => {
         providerCalls.push(input);
         if (options.secretStorageDown === true && input.secret !== undefined) {
-          throw new Error(options.secretStorageMessage ?? 'Tuffcode cannot store keys in this test');
+          throw new Error(
+            options.secretStorageMessage ?? 'Tuffcode cannot store keys in this test',
+          );
         }
         const id = input.id ?? 'prv_new';
         return ctx.repos.providers.upsert({
@@ -128,7 +150,9 @@ describe('extra tools', () => {
       save: async (input) => {
         mcpSaves.push(input);
         if (options.secretStorageDown === true && (input.secret ?? input.secretEnv) !== undefined) {
-          throw new Error(options.secretStorageMessage ?? 'Tuffcode cannot store keys in this test');
+          throw new Error(
+            options.secretStorageMessage ?? 'Tuffcode cannot store keys in this test',
+          );
         }
         // Mirrors the real service: only the row fields reach the database.
         return ctx.repos.mcp.upsert({
@@ -197,16 +221,38 @@ describe('extra tools', () => {
       ...(options.browserNavigate === undefined
         ? {}
         : {
-            browserNavigate: (url: string, mode?: PermissionMode) => {
-              browserNavCalls.push({ url, mode });
-              return options.browserNavigate?.(url, mode) ?? Promise.reject(new Error('no browser'));
+            browserNavigate: (input: BrowserNavigateInput) => {
+              browserNavCalls.push(input);
+              return options.browserNavigate?.(input) ?? Promise.reject(new Error('no browser'));
+            },
+          }),
+      ...(options.browserAct === undefined
+        ? {}
+        : {
+            browserAct: (input: BrowserActInput) => {
+              browserActCalls.push(input);
+              return options.browserAct?.(input) ?? Promise.reject(new Error('no browser'));
+            },
+          }),
+      ...(options.browserWait === undefined
+        ? {}
+        : {
+            browserWait: (input: BrowserWaitInput) => {
+              browserWaitCalls.push(input);
+              return options.browserWait?.(input) ?? Promise.reject(new Error('no browser'));
             },
           }),
       emit: (event) => events.push(event),
     });
     return {
-      run: async (name: ExtraToolName, args: Record<string, unknown>, cwd = 'C:/work', threadId?: string) =>
-        (await tools.run(name, args, { cwd, ...(threadId === undefined ? {} : { threadId }) })).output,
+      run: async (
+        name: ExtraToolName,
+        args: Record<string, unknown>,
+        cwd = 'C:/work',
+        threadId?: string,
+      ) =>
+        (await tools.run(name, args, { cwd, ...(threadId === undefined ? {} : { threadId }) }))
+          .output,
       runResult: (name, args, cwd = 'C:/work', threadId?: string) =>
         tools.run(name, args, { cwd, ...(threadId === undefined ? {} : { threadId }) }),
       providerCalls,
@@ -216,6 +262,8 @@ describe('extra tools', () => {
       callCalls,
       browserCalls,
       browserNavCalls,
+      browserActCalls,
+      browserWaitCalls,
       events,
     };
   }
@@ -671,7 +719,8 @@ describe('extra tools', () => {
         secretStorageDown: true,
         // The exact text EnvSecretReadOnlyError produces: it carries the marker
         // saveProvider matches on, so the rethrow below it is what this test exercises.
-        secretStorageMessage: new EnvSecretReadOnlyError('TUFFCODE_SECRET_PROVIDER_PRV_NEW').message,
+        secretStorageMessage: new EnvSecretReadOnlyError('TUFFCODE_SECRET_PROVIDER_PRV_NEW')
+          .message,
       });
 
       const result = await h.run(
@@ -1106,8 +1155,10 @@ describe('extra tools', () => {
     const h = harness({
       browserRead: async () => ({ action: 'url', url: '', title: '' }),
     });
-    await expect(h.run('browser', { action: 'hover' }, 'C:/work')).resolves.toBe(
-      'unknown browser action: hover',
+    // `hover` is a real interaction now, so the unknown action is a word the tool does
+    // not declare at all.
+    await expect(h.run('browser', { action: 'drag' }, 'C:/work')).resolves.toBe(
+      'unknown browser action: drag',
     );
     await expect(
       h.run('browser', { action: 'click', ref: '@e1', role: 'button', name: 'Send' }, 'C:/work'),
@@ -1146,7 +1197,7 @@ describe('extra tools', () => {
       updatedAt: ISO,
     });
     const h = harness({
-      browserNavigate: async (url) => ({ url, title: 'Example' }),
+      browserNavigate: async (input) => ({ url: input.url, title: 'Example' }),
     });
     const result = await h.runResult(
       'browser',
@@ -1201,6 +1252,47 @@ describe('extra tools', () => {
     expect(h.events).toEqual([]);
   });
 
+  it('forwards replace on type and refuses a valueless wait before calling the browser', async () => {
+    const h = harness({
+      browserAct: async (input) => ({
+        action: input.action,
+        ref: input.ref,
+        role: input.role,
+        name: input.name,
+        outcome: { ok: true },
+      }),
+      browserWait: async () => ({
+        ok: true,
+        state: { url: 'https://example.test/', title: 'Example', loading: false },
+      }),
+    });
+    await expect(
+      h.run(
+        'browser',
+        {
+          action: 'type',
+          ref: '@e1',
+          role: 'textbox',
+          name: 'Email',
+          text: 'a@b.test',
+          replace: false,
+        },
+        'C:/work',
+      ),
+    ).resolves.toBe('browser type @e1 textbox: Email');
+    expect(h.browserActCalls[0]?.replace).toBe(false);
+
+    await expect(h.run('browser', { action: 'wait', waitFor: 'url' }, 'C:/work')).resolves.toBe(
+      'value is required when waiting for url',
+    );
+    expect(h.browserWaitCalls).toEqual([]);
+
+    await expect(
+      h.run('browser', { action: 'wait', waitFor: 'load' }, 'C:/work'),
+    ).resolves.toContain('browser wait load reached');
+    expect(h.browserWaitCalls).toEqual([{ for: 'load' }]);
+  });
+
   it('labels the first line of every browser read as untrusted', async () => {
     const h = harness({
       browserRead: async (action) => {
@@ -1214,7 +1306,11 @@ describe('extra tools', () => {
           };
         }
         if (action === 'console') {
-          return { action: 'console', entries: [{ level: 'error', text: 'boom' }], truncated: false };
+          return {
+            action: 'console',
+            entries: [{ level: 'error', text: 'boom' }],
+            truncated: false,
+          };
         }
         if (action === 'requests') {
           return {
