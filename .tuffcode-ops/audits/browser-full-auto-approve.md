@@ -208,4 +208,7 @@ tests) were resolved by keeping #555's architecture and layering this PR on it:
 
 Verification for the merge: targeted vitest (bridge, browser-view, browser-cdp,
 server bridge, policy, extra) passes; `pnpm check` is clean apart from pre-existing
-warnings. The Electron e2e suite was not run (needs the app build).
+warnings. The two browser e2e specs still expected the private-origin card in full
+auto; they now assert the opposite (no card, page loads, submit/password still ask)
+and both pass locally. The remaining CI e2e failures (`lsp-ui`, `round3-shots`,
+`sidebar-nesting`) fail identically on unmodified `main`.

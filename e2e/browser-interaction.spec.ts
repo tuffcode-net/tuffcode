@@ -39,10 +39,9 @@ test.afterAll(() => {
 /**
  * The whole interaction loop against one local form page, with no network:
  *
- * 1. an agent navigation into a private origin is refused with the approval reason, and
- *    the pane raises its private-address card (the origin rule is mode aware, so full
- *    auto does not skip it);
- * 2. allowing the origin lets the next turn load the page and snapshot it;
+ * 1. an agent navigation into a private origin loads with no card at all in full auto
+ *    (the origin rule is mode aware, so full auto skips the private-address card);
+ * 2. the same turn snapshots the loaded page;
  * 3. a submit click asks on the thread approval card, and a denial leaves the page alive
  *    and unsubmitted;
  * 4. allowing it submits, and the page reports `__submitted`;
@@ -53,7 +52,7 @@ test.afterAll(() => {
  * 9. controls inside an iframe are not listed in the snapshot, so no ref ever
  *    names them and nothing inside the frame is acted on.
  */
-test('walks the private-origin card, the submit approval and the page actions', async ({
+test('walks full-auto private navigation, the submit approval and the page actions', async ({
   session,
   workspace,
   mock,
@@ -105,15 +104,10 @@ test('walks the private-origin card, the submit approval and the page actions', 
     await setPermissionMode(page, 'Full auto');
     await openDock(page, 'browser');
 
-    // Turn 1: the agent navigates. A private origin still asks, so the pane shows the card.
+    // Turn 1: the agent navigates into a private origin. In full auto no card is
+    // raised: the page loads and the same turn snapshots it.
     await sendMessage(page, 'browser-form-prepare');
-    await expect(page.getByTestId('browser-approval')).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByTestId('browser-approval')).toContainText('127.0.0.1');
     await expectAssistantText(page, 'Prepared.');
-    expect(await formContents()).toBeNull();
-
-    // Allowing the origin in the pane is what lets the page load; the next turn retries.
-    await page.getByTestId('browser-approval-remember').click();
     await expect(page.getByTestId('browser-approval')).toHaveCount(0);
     await expect
       .poll(async () => (await formContents())?.url ?? '', { timeout: 30_000 })
