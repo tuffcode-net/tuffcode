@@ -34,6 +34,8 @@ type BrowserActInput = Parameters<NonNullable<ExtraToolDeps['browserAct']>>[0];
 type BrowserActResult = ReturnType<NonNullable<ExtraToolDeps['browserAct']>>;
 type BrowserWaitInput = Parameters<NonNullable<ExtraToolDeps['browserWait']>>[0];
 type BrowserWaitResult = ReturnType<NonNullable<ExtraToolDeps['browserWait']>>;
+type BrowserNavigateInput = Parameters<NonNullable<ExtraToolDeps['browserNavigate']>>[0];
+type BrowserNavigateResult = ReturnType<NonNullable<ExtraToolDeps['browserNavigate']>>;
 
 const ISO = '2026-11-24T10:00:00.000Z';
 
@@ -53,6 +55,8 @@ interface HarnessOptions {
   diagnostics?: (input: { cwd: string; path?: string }) => Promise<string>;
   /** The read-only browser port; absent leaves the browser tool unavailable. */
   browserRead?: (action: BrowserReadAction) => Promise<BrowserReadData>;
+  /** The navigate port; absent leaves navigate unavailable. */
+  browserNavigate?: (input: BrowserNavigateInput) => Promise<Awaited<BrowserNavigateResult>>;
   /** The interaction port behind click/type/press; absent leaves actions unavailable. */
   browserAct?: (input: BrowserActInput) => Promise<Awaited<BrowserActResult>>;
   /** The wait port behind the wait action; absent leaves waits unavailable. */
@@ -62,11 +66,17 @@ interface HarnessOptions {
 }
 
 interface Harness {
-  run(name: string, args: Record<string, unknown>, cwd?: string): Promise<string>;
+  run(
+    name: string,
+    args: Record<string, unknown>,
+    cwd?: string,
+    threadId?: string,
+  ): Promise<string>;
   runResult(
     name: ExtraToolName,
     args: Record<string, unknown>,
     cwd?: string,
+    threadId?: string,
   ): Promise<ExtraToolResult>;
   providerCalls: ProvidersUpsertInput[];
   mcpSaves: UpsertMcpWithSecretInput[];
@@ -74,6 +84,7 @@ interface Harness {
   searches: MemorySearchInput[];
   callCalls: { id: string; tool: string; args: Record<string, unknown> }[];
   browserCalls: BrowserReadAction[];
+  browserNavCalls: BrowserNavigateInput[];
   browserActCalls: BrowserActInput[];
   browserWaitCalls: BrowserWaitInput[];
   events: ServerEvent[];
@@ -97,6 +108,7 @@ describe('extra tools', () => {
     const searches: MemorySearchInput[] = [];
     const callCalls: { id: string; tool: string; args: Record<string, unknown> }[] = [];
     const browserCalls: BrowserReadAction[] = [];
+    const browserNavCalls: BrowserNavigateInput[] = [];
     const browserActCalls: BrowserActInput[] = [];
     const browserWaitCalls: BrowserWaitInput[] = [];
     const events: ServerEvent[] = [];
@@ -206,6 +218,14 @@ describe('extra tools', () => {
               return options.browserRead?.(action) ?? Promise.reject(new Error('no browser'));
             },
           }),
+      ...(options.browserNavigate === undefined
+        ? {}
+        : {
+            browserNavigate: (input: BrowserNavigateInput) => {
+              browserNavCalls.push(input);
+              return options.browserNavigate?.(input) ?? Promise.reject(new Error('no browser'));
+            },
+          }),
       ...(options.browserAct === undefined
         ? {}
         : {
@@ -225,15 +245,23 @@ describe('extra tools', () => {
       emit: (event) => events.push(event),
     });
     return {
-      run: async (name: ExtraToolName, args: Record<string, unknown>, cwd = 'C:/work') =>
-        (await tools.run(name, args, { cwd })).output,
-      runResult: (name, args, cwd = 'C:/work') => tools.run(name, args, { cwd }),
+      run: async (
+        name: ExtraToolName,
+        args: Record<string, unknown>,
+        cwd = 'C:/work',
+        threadId?: string,
+      ) =>
+        (await tools.run(name, args, { cwd, ...(threadId === undefined ? {} : { threadId }) }))
+          .output,
+      runResult: (name, args, cwd = 'C:/work', threadId?: string) =>
+        tools.run(name, args, { cwd, ...(threadId === undefined ? {} : { threadId }) }),
       providerCalls,
       mcpSaves,
       brainAdds,
       searches,
       callCalls,
       browserCalls,
+      browserNavCalls,
       browserActCalls,
       browserWaitCalls,
       events,
@@ -1140,6 +1168,88 @@ describe('extra tools', () => {
     await expect(unavailable.run('browser', { action: 'url' }, 'C:/work')).resolves.toBe(
       'the browser is unavailable',
     );
+  });
+
+  it('emits browser.activity after a navigate and carries the thread mode', async () => {
+    // A thread in full auto, so the navigate carries the mode the desktop needs.
+    // The tool context carries the threadId, as the runner provides it.
+    ctx.repos.projects.add({
+      id: 'prj_b',
+      name: 'beta',
+      path: 'C:/work/beta',
+      defaultBranch: 'main',
+      createdAt: ISO,
+    });
+    ctx.repos.threads.create({
+      id: 'thr_b',
+      projectId: 'prj_b',
+      parentThreadId: null,
+      title: 'beta thread',
+      providerId: 'prv_x',
+      modelId: 'model-x',
+      executionMode: 'work',
+      permissionMode: 'full-auto',
+      status: 'idle',
+      worktreePath: 'C:/work/beta-wt',
+      branch: 'tuffcode/thr_b',
+      baseBranch: 'main',
+      createdAt: ISO,
+      updatedAt: ISO,
+    });
+    const h = harness({
+      browserNavigate: async (input) => ({ url: input.url, title: 'Example' }),
+    });
+    const result = await h.runResult(
+      'browser',
+      { action: 'navigate', url: 'https://example.test' },
+      'C:/work/beta-wt',
+      'thr_b',
+    );
+    expect(result.output).toBe('browser navigate https://example.test (Example)');
+    expect(h.browserNavCalls).toEqual([{ url: 'https://example.test', mode: 'full-auto' }]);
+    // The activity event fires so the renderer can open the dock.
+    const activity = h.events.find((event) => event.type === 'browser.activity');
+    expect(activity).toBeDefined();
+    expect(activity?.payload).toEqual({ threadId: 'thr_b', action: 'navigate' });
+  });
+
+  it('emits browser.activity for a read action and not when no thread owns the turn', async () => {
+    ctx.repos.projects.add({
+      id: 'prj_c',
+      name: 'gamma',
+      path: 'C:/work/gamma',
+      defaultBranch: 'main',
+      createdAt: ISO,
+    });
+    ctx.repos.threads.create({
+      id: 'thr_c',
+      projectId: 'prj_c',
+      parentThreadId: null,
+      title: 'c thread',
+      providerId: 'prv_x',
+      modelId: 'model-x',
+      executionMode: 'work',
+      permissionMode: 'ask',
+      status: 'idle',
+      worktreePath: 'C:/work/c-wt',
+      branch: 'tuffcode/thr_c',
+      baseBranch: 'main',
+      createdAt: ISO,
+      updatedAt: ISO,
+    });
+    const h = harness({
+      browserRead: async () => ({ action: 'url', url: 'https://example.test/', title: 'Example' }),
+    });
+    await h.run('browser', { action: 'url' }, 'C:/work/c-wt', 'thr_c');
+    expect(h.events.find((event) => event.type === 'browser.activity')?.payload).toEqual({
+      threadId: 'thr_c',
+      action: 'url',
+    });
+
+    // No threadId and no resolvable worktree: the event is suppressed.
+    h.events.length = 0;
+    await h.run('browser', { action: 'url' }, 'C:/work/no-such-dir');
+    expect(h.events).toEqual([]);
   });
 
   it('forwards replace on type and refuses a valueless wait before calling the browser', async () => {

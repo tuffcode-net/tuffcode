@@ -7,6 +7,7 @@ import {
   originOf,
   type BrowserHostLookup,
 } from '@tuffcode/shared';
+import type { PermissionMode } from '@tuffcode/contracts';
 import { viewport } from './browser-cdp';
 import type {
   BrowserApprovalDecision,
@@ -67,16 +68,17 @@ export const BROWSER_PARTITION = 'persist:tuffcode-browser';
 
 /**
  * The desktop's private-host rule for one navigation. It mirrors the server policy
- * (`packages/server/src/browser/policy.ts`) without the permission mode: the desktop
- * cannot see the thread's mode, so an agent navigation into the private network always
- * needs the approval card. The deny list wins, the allow list skips the private check,
- * and a live remembered approval counts as allowed.
+ * (`packages/server/src/browser/policy.ts`): the agent's permission mode is carried on
+ * each navigate call, so in full auto a private origin (localhost, the LAN) is allowed
+ * without the approval card. The deny list wins, the allow list skips the private check,
+ * and a live remembered approval counts as allowed; the other modes still ask.
  */
 export async function browserNavigationDecision(
   url: string,
   policy: BrowserPolicyState,
   resolve: BrowserHostLookup = systemLookup,
   now: number = Date.now(),
+  mode: PermissionMode = 'ask',
 ): Promise<'allow' | 'deny' | 'approve'> {
   const origin = originOf(url);
   if (origin === null) return 'deny';
@@ -89,6 +91,7 @@ export async function browserNavigationDecision(
     return 'deny';
   }
   if (!(await isPrivateDestination(host, resolve))) return 'allow';
+  if (mode === 'full-auto') return 'allow';
   return activeApprovals(policy.approvals, now).some((entry) => entry.origin === origin)
     ? 'allow'
     : 'approve';
@@ -200,8 +203,8 @@ export function createBrowserView(options: BrowserViewHostOptions): BrowserViewH
   }
 
   /** The private-host rule for one URL: the deny list wins, then the allow list. */
-  async function decide(url: string): Promise<'allow' | 'deny' | 'approve'> {
-    return browserNavigationDecision(url, currentPolicy(), systemLookup);
+  async function decide(url: string, mode?: PermissionMode): Promise<'allow' | 'deny' | 'approve'> {
+    return browserNavigationDecision(url, currentPolicy(), systemLookup, Date.now(), mode ?? 'ask');
   }
 
   /** URLs the pane's URL bar asked for, allowed once; a redirect target is not one. */
@@ -209,38 +212,54 @@ export function createBrowserView(options: BrowserViewHostOptions): BrowserViewH
   /** A one-off approval is session-only and short, so the retry cannot be blocked. */
   const ONE_OFF_APPROVAL_MS = 5 * 60 * 1000;
 
+  // The mode of the in-flight agent navigation, remembered so a redirect that follows it
+  // is graded the same way. It is reset to the default once the load settles, so a later
+  // navigation in a different mode cannot inherit a stale full-auto from this one.
+  let pendingAgentMode: PermissionMode = 'ask';
+
   /**
    * One navigation. `userInitiated` is the pane's URL bar (the user typed the origin);
    * `approved` is the server's mode-aware origin policy answering `allow` for an agent
-   * navigation, which the desktop cannot recompute because it never sees the thread's
-   * permission mode. Both consume the one-shot entry the request listener reads, so the
-   * private-host rule is still applied to every redirect and every link click.
+   * navigation, so the initial URL is not asked about twice; `mode` grades the
+   * redirects that follow during this load, which only the desktop observes.
+   * Every navigation consumes the one-shot entry the request listener reads, so
+   * the private-host rule still applies to every later redirect and link click.
    */
   async function navigate(
     url: string,
-    access: { userInitiated?: boolean; approved?: boolean } = {},
+    access: { userInitiated?: boolean; approved?: boolean; mode?: PermissionMode } = {},
   ): Promise<void> {
     const origin = originOf(url);
     if (origin === null) {
       deny(`only http and https addresses are allowed: ${url}`);
       throw new Error('only http and https addresses are allowed');
     }
-    // The deny list is always authoritative, including for a server-approved navigation:
-    // the server can be stale, and this is the desktop's own last line of defence. The
-    // `approved` flag only downgrades an `approve` answer, never a `deny`.
-    const decision = await decide(url);
-    if (decision === 'deny') {
-      deny(`origin is denied: ${origin}`);
-      throw new Error(`navigation denied for ${origin}`);
+    // The mode is carried per call; when the server omits it, fail closed to ask rather
+    // than guessing from a previous navigation. The deny list is always authoritative,
+    // including for a server-approved navigation: the server can be stale, and this is
+    // the desktop's own last line of defence. `approved` only downgrades an `approve`
+    // answer for this initial URL, never a `deny`.
+    const effectiveMode = access.userInitiated === true ? 'ask' : (access.mode ?? 'ask');
+    pendingAgentMode = effectiveMode;
+    try {
+      const decision = await decide(url, effectiveMode);
+      if (decision === 'deny') {
+        deny(`origin is denied: ${origin}`);
+        throw new Error(`navigation denied for ${origin}`);
+      }
+      if (decision === 'approve' && access.userInitiated !== true && access.approved !== true) {
+        pending = { origin, url };
+        options.onApproval?.({ origin, url });
+        throw new Error(`approval required for ${origin}`);
+      }
+      // The request listener consumes this once, so the retry cannot be blocked.
+      userUrls.add(url);
+      await contents.loadURL(url);
+    } finally {
+      // The navigation is over, refused or settled; the remembered mode must not
+      // apply to the next request, or a later turn in another mode inherits it.
+      pendingAgentMode = 'ask';
     }
-    if (decision === 'approve' && access.userInitiated !== true && access.approved !== true) {
-      pending = { origin, url };
-      options.onApproval?.({ origin, url });
-      throw new Error(`approval required for ${origin}`);
-    }
-    // The request listener consumes this once, so the retry cannot be blocked.
-    userUrls.add(url);
-    await contents.loadURL(url);
   }
 
   // Every main-frame request passes here, so a server redirect into the private network
@@ -254,7 +273,7 @@ export function createBrowserView(options: BrowserViewHostOptions): BrowserViewH
         return;
       }
       const origin = originOf(url);
-      void decide(url)
+      void decide(url, pendingAgentMode)
         .then((decision) => {
           if (decision === 'allow') {
             callback({});
@@ -322,7 +341,8 @@ export function createBrowserView(options: BrowserViewHostOptions): BrowserViewH
   }
 
   const page: BrowserPage = {
-    loadURL: (url, access) => navigate(url, { approved: access?.approved === true }),
+    loadURL: (url, access) =>
+      navigate(url, { approved: access?.approved === true, mode: access?.mode }),
     getURL: () => contents.getURL(),
     getTitle: () => contents.getTitle(),
     isLoading: () => contents.isLoading(),

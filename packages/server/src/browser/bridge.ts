@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { browserRefRegistry } from '@tuffcode/contracts';
+import { browserRefRegistry, type PermissionMode } from '@tuffcode/contracts';
 import { newId } from '@tuffcode/shared';
 import { unwrapPortMessage } from '../ipc.js';
 
@@ -134,7 +134,21 @@ export const BROWSER_ACT_ACTIONS = [
 export type BrowserWaitFor = 'load' | 'idle' | 'url' | 'title' | 'text';
 
 export type BrowserCall =
-  | { readonly method: 'navigate'; readonly url: string; readonly approved?: boolean }
+  | {
+      readonly method: 'navigate';
+      readonly url: string;
+      /**
+       * The server's origin policy already allowed this exact navigation, so the
+       * desktop must not ask the pane a second time for it.
+       */
+      readonly approved?: boolean;
+      /**
+       * The thread's permission mode, carried only so redirects during this load
+       * are graded the same way on the desktop, where they are observed. The
+       * initial decision above is made by the server, never recomputed from it.
+       */
+      readonly mode?: PermissionMode;
+    }
   | { readonly method: 'state' }
   | { readonly method: 'read'; readonly action: BrowserReadAction }
   | {

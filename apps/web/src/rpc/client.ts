@@ -26,6 +26,7 @@ import {
   type SubagentTelemetryInput,
 } from '../store/app-store';
 import type { ConnectionStatus } from '../types';
+import { requestInspectorTab } from '../components/inspector/panel-requests';
 
 export const REQUEST_TIMEOUT_MS = 30_000;
 export const RECONNECT_BASE_MS = 500;
@@ -344,6 +345,14 @@ export function createRpcClient(options: RpcClientOptions): RpcClient {
         break;
       case 'browser.takeover':
         state.setBrowserTakeover(event.payload.active);
+        break;
+      case 'browser.activity':
+        // The agent is driving the browser; open the dock so the user can watch.
+        // Only for the active thread: a subagent in another thread must not yank the
+        // dock over the view the user is reading.
+        if (event.threadId === useAppStore.getState().activeThreadId) {
+          requestInspectorTab('browser');
+        }
         break;
       default:
         break;

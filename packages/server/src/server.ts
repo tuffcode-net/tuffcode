@@ -397,9 +397,9 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
     browserNavigate: async (input) => {
       // The origin rule is mode aware, so it is decided here where the thread's mode is
       // known: a public origin always allows, a private one needs an approval unless the
-      // user already granted one, and read-only refuses it outright. The desktop view
-      // cannot make this call (it never sees the mode), so an allowed navigation carries
-      // `approved` and is not asked a second time.
+      // user already granted one, full auto allows it outright, and read-only refuses it.
+      // An allowed navigation carries `approved` so the pane is not asked a second time,
+      // plus the mode so redirects during the load are graded the same way on the desktop.
       const settings = repos.settings.get();
       const decision = await decideBrowserOrigin({
         url: input.url,
@@ -422,7 +422,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
         // reads, because telling it "approval required" after a page loaded would be a lie.
         let probeError: unknown = null;
         const attempted = await browser
-          .call({ method: 'navigate', url: input.url })
+          .call({ method: 'navigate', url: input.url, mode: input.mode })
           .catch((error: unknown) => {
             probeError = error;
             return null;
@@ -451,7 +451,12 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
             'Capabilities to allow it for this session.',
         );
       }
-      const result = await browser.call({ method: 'navigate', url: input.url, approved: true });
+      const result = await browser.call({
+        method: 'navigate',
+        url: input.url,
+        approved: true,
+        mode: input.mode,
+      });
       if (result.method !== 'navigate') throw new Error('the browser navigation failed');
       return { url: result.url, title: result.title };
     },

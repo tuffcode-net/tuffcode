@@ -12,8 +12,8 @@ import {
   type ExtraToolRunner,
   type McpServer,
   type ModelCapabilities,
-  type ProviderView,
   type PermissionMode,
+  type ProviderView,
   type ToolResultImage,
   type ServerEvent,
   type Settings,
@@ -793,6 +793,15 @@ export function createExtraTools(deps: ExtraToolDeps): { run: ExtraToolRunner } 
           }
           case 'browser': {
             const action = requireString(args, 'action');
+            const signalActivity = (): void => {
+              if (ctx.threadId === undefined) return;
+              deps.emit?.({
+                kind: 'event',
+                type: 'browser.activity',
+                threadId: ctx.threadId,
+                payload: { threadId: ctx.threadId, action },
+              });
+            };
             if (action === 'navigate') {
               if (deps.browserNavigate === undefined) throw new Error('the browser is unavailable');
               const url = requireString(args, 'url');
@@ -801,6 +810,7 @@ export function createExtraTools(deps: ExtraToolDeps): { run: ExtraToolRunner } 
                 url,
                 mode: threadMode(ctx.threadId),
               });
+              signalActivity();
               return ok(`browser navigate ${result.url} (${result.title})`);
             }
             if (action === 'wait') {
@@ -832,6 +842,7 @@ export function createExtraTools(deps: ExtraToolDeps): { run: ExtraToolRunner } 
               });
               const state = outcome.state;
               const observed = `url ${state.url} | title ${state.title} | ${state.loading ? 'loading' : 'idle'}`;
+              signalActivity();
               return ok(
                 outcome.ok
                   ? `browser wait ${condition} reached: ${observed}`
@@ -876,6 +887,7 @@ export function createExtraTools(deps: ExtraToolDeps): { run: ExtraToolRunner } 
                   result.outcome.reason ?? `browser ${action} @e${ref} did not complete`,
                 );
               }
+              signalActivity();
               return ok(`browser ${result.action} @e${result.ref} ${result.role}: ${result.name}`);
             }
             if (deps.browserRead === undefined) throw new Error('the browser is unavailable');
@@ -889,6 +901,7 @@ export function createExtraTools(deps: ExtraToolDeps): { run: ExtraToolRunner } 
               data.action === 'screenshot' && data.data.length > 0
                 ? [{ data: data.data, mediaType: data.mediaType, name: 'browser screenshot' }]
                 : undefined;
+            signalActivity();
             return ok(formatBrowserRead(data), images);
           }
           case 'web_fetch': {

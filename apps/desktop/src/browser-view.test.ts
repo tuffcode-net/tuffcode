@@ -63,6 +63,33 @@ describe('browserNavigationDecision', () => {
     ).resolves.toBe('approve');
   });
 
+  it('lets full auto through a private origin without approval', async () => {
+    for (const url of [
+      'http://localhost:5173',
+      'http://192.168.1.20:8080/',
+      'http://[::1]:4310/',
+    ]) {
+      await expect(
+        browserNavigationDecision(url, policy(), publicLookup, NOW, 'full-auto'),
+        url,
+      ).resolves.toBe('allow');
+    }
+    // A public name that resolves into the LAN is still private, but full auto allows it.
+    await expect(
+      browserNavigationDecision('http://lan.example.com/', policy(), lanLookup, NOW, 'full-auto'),
+    ).resolves.toBe('allow');
+    // The deny list still wins over full auto.
+    await expect(
+      browserNavigationDecision(
+        'http://localhost:5173',
+        policy({ deniedOrigins: ['http://localhost:5173'] }),
+        publicLookup,
+        NOW,
+        'full-auto',
+      ),
+    ).resolves.toBe('deny');
+  });
+
   it('lets the allow list through and the deny list wins over it', async () => {
     await expect(
       browserNavigationDecision(
@@ -128,13 +155,20 @@ describe('browserNavigationDecision', () => {
  * The Electron mock is hoisted so the module under test receives a `WebContentsView`
  * whose instance owns a fake `webContents`, which is what the host reads.
  */
-const electronMock = vi.hoisted(() => ({ loads: [] as string[] }));
+const electronMock = vi.hoisted(() => ({
+  loads: [] as string[],
+  loadGate: null as Promise<void> | null,
+  requestListener: null as
+    | ((details: { url: string }, callback: (result: { cancel?: boolean }) => void) => void)
+    | null,
+}));
 
 vi.mock('electron', () => {
   function MockWebContentsView(this: Record<string, unknown>) {
     this['webContents'] = {
       loadURL: async (url: string) => {
         electronMock.loads.push(url);
+        if (electronMock.loadGate !== null) await electronMock.loadGate;
       },
       getURL: () => '',
       getTitle: () => '',
@@ -144,7 +178,18 @@ vi.mock('electron', () => {
       executeJavaScript: async () => null,
       on: () => undefined,
       session: {
-        webRequest: { onBeforeRequest: () => undefined, onCompleted: () => undefined },
+        webRequest: {
+          onBeforeRequest: (
+            _filter: unknown,
+            listener: (
+              details: { url: string },
+              callback: (result: { cancel?: boolean }) => void,
+            ) => void,
+          ) => {
+            electronMock.requestListener = listener;
+          },
+          onCompleted: () => undefined,
+        },
         on: () => undefined,
         setPermissionRequestHandler: () => undefined,
         clearStorageData: async () => undefined,
@@ -167,6 +212,8 @@ vi.mock('electron', () => {
 describe('createBrowserView navigation', () => {
   beforeEach(() => {
     electronMock.loads.length = 0;
+    electronMock.loadGate = null;
+    electronMock.requestListener = null;
   });
 
   const window = {
@@ -210,6 +257,66 @@ describe('createBrowserView navigation', () => {
     await view.page().loadURL('https://example.test/docs', { approved: true });
     expect(approvals).toEqual([]);
     expect(electronMock.loads).toEqual(['https://example.test/docs']);
+  });
+
+  it('grades a redirect during a full-auto load as full auto, then forgets the mode', async () => {
+    const approvals: string[] = [];
+    const view = createBrowserView({
+      window: window as never,
+      policy: () => policy(),
+      onDenied: () => undefined,
+      onApproval: (request) => approvals.push(request.origin),
+    });
+    const listener = electronMock.requestListener;
+    expect(listener).not.toBeNull();
+    const decideRequest = (url: string) =>
+      new Promise<{ cancel?: boolean }>((resolve) => {
+        listener?.({ url }, resolve);
+      });
+
+    // Hold the load open so the redirect lands while it is in flight.
+    let releaseLoad: () => void = () => undefined;
+    electronMock.loadGate = new Promise<void>((resolve) => {
+      releaseLoad = resolve;
+    });
+    const navigating = view.page().loadURL('http://127.0.0.1:34709/start', { mode: 'full-auto' });
+    await vi.waitFor(() => expect(electronMock.loads).toEqual(['http://127.0.0.1:34709/start']));
+    await expect(decideRequest('http://127.0.0.1:34709/redirect')).resolves.toEqual({});
+    expect(approvals).toEqual([]);
+
+    releaseLoad();
+    await navigating;
+
+    // The load has settled, so the full-auto grading no longer applies to a
+    // later request for the same redirect target: it asks again.
+    await expect(decideRequest('http://127.0.0.1:34709/redirect')).resolves.toEqual({
+      cancel: true,
+    });
+    expect(approvals).toEqual(['http://127.0.0.1:34709']);
+  });
+
+  it('does not leak full auto into a later request after a refused navigation', async () => {
+    const approvals: string[] = [];
+    const view = createBrowserView({
+      window: window as never,
+      policy: () => policy({ deniedOrigins: ['http://127.0.0.1:34709'] }),
+      onDenied: () => undefined,
+      onApproval: (request) => approvals.push(request.origin),
+    });
+    const listener = electronMock.requestListener;
+    expect(listener).not.toBeNull();
+
+    // The deny list refuses this full-auto navigation before any load starts.
+    await expect(
+      view.page().loadURL('http://127.0.0.1:34709/start', { mode: 'full-auto' }),
+    ).rejects.toThrow('navigation denied for http://127.0.0.1:34709');
+
+    // A later request must be graded as ask, not inherit the refused mode.
+    const outcome = await new Promise<{ cancel?: boolean }>((resolve) => {
+      listener?.({ url: 'http://127.0.0.1:4310/later' }, resolve);
+    });
+    expect(outcome).toEqual({ cancel: true });
+    expect(approvals).toEqual(['http://127.0.0.1:4310']);
   });
 });
 

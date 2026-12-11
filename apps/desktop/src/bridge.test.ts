@@ -804,6 +804,26 @@ describe('browser bridge', () => {
     expect(parseBrowserCall('navigate')).toBeNull();
   });
 
+  it('carries approval and permission mode on a navigate call and drops an invalid mode', () => {
+    expect(
+      parseBrowserCall({
+        method: 'navigate',
+        url: 'http://localhost:3000',
+        approved: true,
+        mode: 'full-auto',
+      }),
+    ).toEqual({
+      method: 'navigate',
+      url: 'http://localhost:3000',
+      approved: true,
+      mode: 'full-auto',
+    });
+    // An unknown mode is dropped rather than trusted; the decision falls back to ask.
+    expect(
+      parseBrowserCall({ method: 'navigate', url: 'http://localhost:3000', mode: 'yolo' }),
+    ).toEqual({ method: 'navigate', url: 'http://localhost:3000' });
+  });
+
   it('keeps server-supplied act identity and grading, and drops an invalid backend id', () => {
     expect(
       parseBrowserCall({

@@ -69,11 +69,10 @@ test('refuses agent clicks while the user owns the page and restores them on rel
     await openDock(page, 'browser');
 
     await sendMessage(page, 'browser-takeover-prepare');
-    // The lease page is loopback, so the origin card gates it even in full auto. Answering
-    // the card is what loads the page the agent then snapshots.
-    await expect(page.getByTestId('browser-approval')).toBeVisible({ timeout: 30_000 });
-    await page.getByTestId('browser-approval-remember').click();
+    // The lease page is loopback, but in full auto it loads with no origin card;
+    // the same turn then snapshots it.
     await expectAssistantText(page, 'Prepared.');
+    await expect(page.getByTestId('browser-approval')).toHaveCount(0);
     await expect
       .poll(
         async () =>

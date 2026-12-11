@@ -1,11 +1,13 @@
 import type { Logger } from '@tuffcode/shared';
 // This module is bundled into the sandboxed preload, so it must not import a workspace
 // package at runtime: a preload cannot resolve node_modules. Types only, which erase.
+import type { PermissionMode } from '@tuffcode/contracts';
 import { SNAPSHOT_NODE_LIMIT, performAction, snapshotAccessibility, waitFor } from './browser-cdp';
 import type { Cdp } from './browser-cdp';
 import type { SecretStore, SecretsStatus } from './secrets';
 
 export type { SecretsMode, SecretsStatus } from './secrets';
+export type { PermissionMode };
 
 export interface BootstrapInfo {
   port: number;
@@ -715,7 +717,7 @@ export interface BrowserWaitOutcome {
 }
 
 export type BrowserCall =
-  | { method: 'navigate'; url: string; approved?: boolean }
+  | { method: 'navigate'; url: string; approved?: boolean; mode?: PermissionMode }
   | { method: 'state' }
   | { method: 'read'; action: BrowserReadAction }
   | ({ method: 'act' } & BrowserActRequest)
@@ -749,8 +751,11 @@ export interface BrowserCapture {
 
 /** The Electron surface the bridge drives; the same view the dock shows. */
 export interface BrowserPage {
-  /** `approved` means the server's origin policy already allowed this navigation. */
-  loadURL(url: string, options?: { approved?: boolean }): Promise<void>;
+  /**
+   * `approved` means the server's origin policy already allowed this navigation.
+   * `mode` grades redirects during the load, which only the desktop observes.
+   */
+  loadURL(url: string, options?: { approved?: boolean; mode?: PermissionMode }): Promise<void>;
   getURL(): string;
   getTitle(): string;
   isLoading(): boolean;
@@ -959,10 +964,16 @@ export function parseBrowserCall(value: unknown): BrowserCall | null {
   if (record['method'] !== 'navigate') return null;
   const url = record['url'];
   if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return null;
+  const mode = record['mode'];
+  const parsedMode =
+    mode === 'read-only' || mode === 'ask' || mode === 'accept-edits' || mode === 'full-auto'
+      ? mode
+      : undefined;
   return {
     method: 'navigate',
     url: url.slice(0, 2_048),
     ...(record['approved'] === true ? { approved: true } : {}),
+    ...(parsedMode === undefined ? {} : { mode: parsedMode }),
   };
 }
 
@@ -1048,7 +1059,10 @@ export function attachBrowserBridge(
       // `approved` means the server's origin policy already allowed this origin, so the
       // view must not ask the pane a second time. An agent navigation without it is
       // refused rather than silently raising a card the model cannot answer.
-      await current.loadURL(call.url, { approved: call.approved === true });
+      await current.loadURL(call.url, {
+        approved: call.approved === true,
+        ...(call.mode === undefined ? {} : { mode: call.mode }),
+      });
       return { method: 'navigate', url: current.getURL() || call.url, title: current.getTitle() };
     }
     if (call.method === 'wait') {
