@@ -3,10 +3,12 @@ packages:
   - packages/*
 
 allowBuilds:
+  cpu-features: false
   electron: true
   electron-winstaller: false
   esbuild: true
   node-pty: true
+  ssh2: false
 
 catalog:
   '@agentclientprotocol/sdk': '2.9.1'

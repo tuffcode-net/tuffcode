@@ -8,6 +8,7 @@ import {
   Keyboard,
   Palette,
   Plug,
+  Server,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -32,6 +33,7 @@ import { CapabilitiesSection } from './capabilities-section';
 import { DiagnosticsSection } from './diagnostics-section';
 import { KeybindingsSection } from './keybindings-section';
 import { ModelsSection } from '../../components/settings/models-section';
+import { MachinesSection } from './machines-section';
 import { NotificationsSection } from './notifications-section';
 import { PermissionsSection } from './permissions-section';
 import { PluginsSettingsSection } from './plugins-settings-section';
@@ -45,6 +47,7 @@ import { YourTuffcodeSection } from './your-tuffcode-section';
 const SECTION_ICON: Record<SettingsSection, LucideIcon> = {
   appearance: Palette,
   models: Boxes,
+  machines: Server,
   'your-tuffcode': UserRound,
   capabilities: SlidersHorizontal,
   search: Search,
@@ -75,6 +78,10 @@ function renderSection(section: SettingsSection) {
       );
     case 'your-tuffcode':
       return <YourTuffcodeSection />;
+    case 'machines':
+      // Machines are desktop-only configuration: nothing here joins the remote policy
+      // allowlist, and the secret values never come back to the renderer.
+      return <MachinesSection />;
     case 'notifications':
       return <NotificationsSection />;
     case 'plugins':

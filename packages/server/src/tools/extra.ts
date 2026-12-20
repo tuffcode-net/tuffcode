@@ -27,6 +27,7 @@ import type { Repos, UpsertBrainInput } from '../db/repos/index.js';
 import { McpTransportError } from '../mcp/client.js';
 import type { McpService } from '../mcp/service.js';
 import type { ProvidersService, ProvidersUpsertInput } from '../providers/service.js';
+import { requireLocalThread } from '../remote-thread.js';
 import { SECRETS_UNAVAILABLE_MARKER } from '../secrets/bridge.js';
 import { parseWebSearchArgs, type WebSearchInput } from './search/tool.js';
 
@@ -792,6 +793,12 @@ export function createExtraTools(deps: ExtraToolDeps): { run: ExtraToolRunner } 
             );
           }
           case 'browser': {
+            // The browser drives the desktop's window; a remote thread's agent works on
+            // a different machine, so it refuses here.
+            if (ctx.threadId !== undefined) {
+              const thread = deps.repos.threads.get(ctx.threadId);
+              if (thread !== undefined) requireLocalThread(deps.repos, thread);
+            }
             const action = requireString(args, 'action');
             const signalActivity = (): void => {
               if (ctx.threadId === undefined) return;

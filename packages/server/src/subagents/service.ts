@@ -30,6 +30,7 @@ import type { EventBus } from '../events.js';
 import { provisionWorktree, removeWorktree, resolveBaseRef, tryRunGit } from '../git/index.js';
 import { samePath } from '../git/worktree.js';
 import type { Runner } from '../runner/runner.js';
+import { requireLocalThread } from '../remote-thread.js';
 import { subagentTitle } from '../titles.js';
 import type {
   SubagentChildRequest,
@@ -1098,6 +1099,7 @@ export function createSubagents(deps: SubagentDeps): Subagents {
     if (request.threadId !== undefined) {
       const thread = repos.threads.get(request.threadId);
       if (thread !== undefined) {
+        requireLocalThread(repos, thread);
         const isChild = repos.subagents
           .listAll()
           .some((entry) => entry.childThreadId === thread.id);
@@ -1106,6 +1108,7 @@ export function createSubagents(deps: SubagentDeps): Subagents {
     }
     const thread = resolveThreadForCwd(request.cwd);
     if (thread === undefined) throw new RpcError('bad-request', 'no thread owns this worktree');
+    requireLocalThread(repos, thread);
     return { thread, isChild: false };
   }
 
@@ -1515,6 +1518,7 @@ export function createSubagents(deps: SubagentDeps): Subagents {
       if (parent === undefined) {
         throw new RpcError('bad-request', 'no thread owns this worktree');
       }
+      requireLocalThread(repos, parent);
       if (parent.permissionMode === 'read-only') {
         throw new RpcError('bad-request', 'subagents cannot be spawned from a read-only turn');
       }

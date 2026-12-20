@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { addProject, listProjects, refreshProject, removeProject } from './projects.js';
+import { addProject, addRemoteProject, listProjects, refreshProject, removeProject } from './projects.js';
 import { addTestProvider, createTestContext, initRepo, type TestContext } from './test-support.js';
 import { createThread } from './threads.js';
 
@@ -94,5 +94,58 @@ describe('projects service', () => {
     expect(ctx.repos.projects.get(project.id)).toBeUndefined();
     expect(existsSync(join(repo, 'README.md'))).toBe(true);
     expect(existsSync(join(repo, '.git'))).toBe(true);
+  });
+});
+
+describe('remote projects', () => {
+  let ctx: TestContext;
+
+  beforeEach(() => {
+    ctx = createTestContext();
+  });
+
+  afterEach(() => {
+    ctx.dispose();
+  });
+
+  function addMachine(id = 'mach_prj') {
+    return ctx.repos.sshMachines.create({
+      id: id,
+      label: 'vps',
+      host: '203.0.113.20',
+      port: 22,
+      username: 'deploy',
+      authMethod: 'password',
+      keySource: null,
+      keyPath: null,
+      secretRef: `ssh:${id}`,
+      hasPassphrase: false,
+      platform: 'linux',
+      now: '2026-12-21T10:00:00.000Z',
+    });
+  }
+
+  it('adds a project on a machine without local checks', async () => {
+    addMachine();
+    const project = await addRemoteProject(ctx.repos, '/srv/app', 'mach_prj');
+    expect(project.name).toBe('app');
+    expect(project.path).toBe('/srv/app');
+    expect(project.defaultBranch).toBe('main');
+    expect(project.machineId).toBe('mach_prj');
+    expect(existsSync('/srv/app')).toBe(false);
+  });
+
+  it('refuses an unknown machine, a relative path, and duplicates', async () => {
+    addMachine();
+    await expect(addRemoteProject(ctx.repos, '/srv/app', 'mach_none')).rejects.toMatchObject({
+      code: 'not-found',
+    });
+    await expect(addRemoteProject(ctx.repos, 'srv/app', 'mach_prj')).rejects.toThrow(
+      'absolute POSIX path',
+    );
+    await addRemoteProject(ctx.repos, '/srv/app', 'mach_prj');
+    await expect(addRemoteProject(ctx.repos, '/srv/app', 'mach_prj')).rejects.toThrow(
+      'already added',
+    );
   });
 });

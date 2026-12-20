@@ -5,11 +5,13 @@ import type { Repos } from '../db/repos/index.js';
 import { badRequest, conflict, notFound } from '../errors.js';
 import { runGit } from '../git/runGit.js';
 import type { RpcHandler, RpcHandlers } from '../rpc.js';
+import { requireLocalThread } from '../remote-thread.js';
 
 /**
  * The Files explorer: one git listing per open (tracked plus untracked files that are
  * not ignored, so build output and node_modules never flood the tree) and a bounded
- * read-only preview. Every path is resolved inside the thread worktree.
+ * read-only preview. Every path is resolved inside the thread worktree. A remote
+ * thread refuses here: the desktop has no checkout to list or read.
  */
 export const FILE_TREE_LIMIT = 20_000;
 export const FILE_READ_LIMIT = 256 * 1024;
@@ -17,6 +19,7 @@ export const FILE_READ_LIMIT = 256 * 1024;
 function worktreeOf(repos: Repos, threadId: string): string {
   const thread = repos.threads.get(threadId);
   if (thread === undefined) throw notFound('thread not found');
+  requireLocalThread(repos, thread);
   if (thread.worktreePath === null) throw conflict('thread has no worktree');
   return thread.worktreePath;
 }

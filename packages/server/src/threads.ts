@@ -2,6 +2,8 @@ import type {
   ExecutionMode,
   Message,
   PermissionMode,
+  ProviderKind,
+  Project,
   Thread,
   ThreadStatus,
 } from '@tuffcode/contracts';
@@ -15,6 +17,27 @@ import { DEFAULT_THREAD_TITLE } from './titles.js';
 
 /** Where a thread runs: the project folder itself, or an isolated worktree. */
 export type ThreadWorkspace = 'folder' | 'worktree';
+
+/**
+ * Provider kinds that run their own tools and their own process tree on the desktop.
+ * A project on a remote SSH machine cannot be served by one: the desktop's checkout
+ * and shell are not the machine the agent works on.
+ */
+const REMOTE_UNAVAILABLE_PROVIDER_KINDS: ReadonlyArray<ProviderKind> = [
+  'claude',
+  'codex',
+  'acp',
+  'opencode',
+];
+
+function refuseRemoteProvider(project: Project, kind: ProviderKind): void {
+  if (project.machineId === null) return;
+  if (!REMOTE_UNAVAILABLE_PROVIDER_KINDS.includes(kind)) return;
+  throw new RpcError(
+    'provider-unavailable',
+    'these run their own tools on this machine and cannot serve a remote project; choose an anthropic or openai-compatible provider',
+  );
+}
 
 export interface CreateThreadRequest {
   projectId: string;
@@ -70,13 +93,20 @@ export async function createThread(repos: Repos, request: CreateThreadRequest): 
     throw new RpcError('provider-unavailable', 'provider is disabled');
   }
   if (request.modelId.trim().length === 0) throw badRequest('model id is required');
+  refuseRemoteProvider(project, provider.kind);
 
   const id = newId('thr');
   const baseBranch = request.baseBranch ?? project.defaultBranch;
   const settings = repos.settings.get();
   const requestedWorkspace = request.workspace ?? 'folder';
+  // A remote project has no local checkout to isolate, so its threads are always
+  // folder-backed, exactly like a local project with the Worktrees capability off.
   const workspace: ThreadWorkspace =
-    requestedWorkspace === 'worktree' && settings.capabilities.worktrees ? 'worktree' : 'folder';
+    requestedWorkspace === 'worktree' &&
+    settings.capabilities.worktrees &&
+    project.machineId === null
+      ? 'worktree'
+      : 'folder';
   const now = new Date().toISOString();
   const row = {
     id,
@@ -197,6 +227,8 @@ export function updateThread(repos: Repos, request: UpdateThreadRequest): Thread
     const provider = repos.providers.get(request.providerId);
     if (provider === undefined) throw notFound('provider not found');
     if (!provider.enabled) throw new RpcError('provider-unavailable', 'provider is disabled');
+    const project = repos.projects.get(existing.projectId);
+    if (project !== undefined) refuseRemoteProvider(project, provider.kind);
     if (isLiveThreadStatus(existing.status)) {
       throw conflict('stop the running turn before switching providers');
     }

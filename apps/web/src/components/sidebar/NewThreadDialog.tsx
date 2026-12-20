@@ -17,6 +17,7 @@ import { useAppStore } from '../../store/app-store';
 import { selectProjects } from '../../store/device-registry';
 import {
   buildCreateThreadParams,
+  remoteProviderId,
   resolveInitialProject,
   workspaceChoices,
   workspaceConsequence,
@@ -48,6 +49,7 @@ export function NewThreadDialog({
 }: NewThreadDialogProps) {
   const rpc = useRpc();
   const projects = useAppStore(selectProjects);
+  const providers = useAppStore((state) => state.providers);
   const settings = useAppStore((state) => state.settings);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [workspace, setWorkspace] = useState<WorkspaceChoice>('folder');
@@ -72,10 +74,19 @@ export function NewThreadDialog({
 
   const start = useCallback(async () => {
     if (project === undefined) return;
-    const providerId = settings?.defaultProviderId;
+    // A remote project is served by an anthropic or openai-compatible provider only;
+    // the CLI kinds run their own tools on the desktop and the server refuses them.
+    const providerId =
+      project.machineId !== null
+        ? remoteProviderId(providers, settings?.defaultProviderId)
+        : (settings?.defaultProviderId ?? null);
     const modelId = settings?.defaultModelId;
     if (!providerId || !modelId) {
-      toast.error('Set a default provider and model in Settings before creating a thread.');
+      toast.error(
+        project.machineId !== null
+          ? 'A project on a remote machine needs an enabled anthropic or openai-compatible provider in Settings.'
+          : 'Set a default provider and model in Settings before creating a thread.',
+      );
       return;
     }
 
@@ -98,7 +109,7 @@ export function NewThreadDialog({
     } finally {
       setCreating(false);
     }
-  }, [effectiveWorkspace, onCreated, onOpenChange, project, rpc, settings]);
+  }, [effectiveWorkspace, onCreated, onOpenChange, project, providers, rpc, settings]);
 
   const close = useCallback(() => {
     if (!creating) onOpenChange(false);

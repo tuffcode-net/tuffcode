@@ -7,6 +7,7 @@ import type { Repos } from '../db/repos/index.js';
 import type { WarningLog } from '../diagnostics.js';
 import { conflict, notFound, RpcError } from '../errors.js';
 import { scrubbedEnv } from '../git/runGit.js';
+import { requireLocalThread } from '../remote-thread.js';
 import { resolveShell, shellFamily, type ShellExists } from './shell.js';
 
 type PtySpawn = typeof spawn;
@@ -102,6 +103,9 @@ function terminalCwd(repos: Repos, threadId: string): string {
   const thread = repos.threads.get(threadId);
   if (thread === undefined) throw notFound('thread not found');
   if (thread.worktreePath === null) throw conflict('thread has no worktree');
+  // A remote thread has no local checkout to open a shell in; the agent's bash tool
+  // runs on the machine itself.
+  requireLocalThread(repos, thread);
   const stored = worktreeCwd(thread.worktreePath);
   if (stored !== null) return stored;
   if (thread.branch === null) {

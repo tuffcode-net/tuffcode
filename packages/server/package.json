@@ -16,6 +16,7 @@
     "@tuffcode/prompt": "workspace:*",
     "@tuffcode/shared": "workspace:*",
     "node-pty": "catalog:",
+    "ssh2": "2.0.0",
     "ws": "catalog:",
     "zod": "catalog:"
   }

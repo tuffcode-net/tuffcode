@@ -555,6 +555,35 @@ ALTER TABLE provider_models ADD COLUMN stale INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE provider_models ADD COLUMN manual INTEGER NOT NULL DEFAULT 0;
 `;
 
+/**
+ * One remote machine reached over SSH, and the projects that live on it. The credential
+ * itself never lands here: `secret_ref` names the JSON bundle in the OS secret store
+ * (`ssh:<machineId>`), and the row keeps only the credential shape (`auth_method`,
+ * `key_source`, `key_path`, `has_passphrase`). `host_key_fingerprint` is the OpenSSH
+ * display form of the trusted host key; NULL means trust-on-first-use has not happened
+ * yet. `machine_id` on a project is NULL for every existing local project, so the local
+ * behaviour of each of them is unchanged.
+ */
+const SSH_MACHINES_SQL = `
+CREATE TABLE ssh_machines (
+  id TEXT PRIMARY KEY,
+  label TEXT NOT NULL,
+  host TEXT NOT NULL,
+  port INTEGER NOT NULL DEFAULT 22,
+  username TEXT NOT NULL,
+  auth_method TEXT NOT NULL CHECK (auth_method IN ('password','key')),
+  key_source TEXT CHECK (key_source IN ('text','file')),
+  key_path TEXT,
+  secret_ref TEXT NOT NULL,
+  has_passphrase INTEGER NOT NULL DEFAULT 0,
+  host_key_fingerprint TEXT,
+  platform TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+ALTER TABLE projects ADD COLUMN machine_id TEXT REFERENCES ssh_machines(id);
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   {
     version: 1,
@@ -665,5 +694,10 @@ export const MIGRATIONS: readonly Migration[] = [
     version: 22,
     name: 'provider-model-stale',
     sql: PROVIDER_MODEL_STALE_SQL,
+  },
+  {
+    version: 23,
+    name: 'ssh-machines',
+    sql: SSH_MACHINES_SQL,
   },
 ];

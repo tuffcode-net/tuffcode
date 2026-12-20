@@ -21,6 +21,7 @@ import {
   IdSchema,
   InstalledPluginSchema,
   IsoDateTimeSchema,
+  MachineSchema,
   MarketplaceSchema,
   McpAuthModeSchema,
   McpServerSchema,
@@ -75,6 +76,7 @@ export const RpcErrorCodeSchema = z.enum([
   'turn-mismatch',
   'not-steerable',
   'steer-limit',
+  'host-key-changed',
 ]);
 export type RpcErrorCode = z.infer<typeof RpcErrorCodeSchema>;
 
@@ -225,7 +227,11 @@ export const methods = {
     result: ProjectSchema.array(),
   },
   'projects.add': {
-    params: z.object({ path: z.string().min(1) }),
+    params: z.object({
+      path: z.string().min(1),
+      /** Adds the project on a remote SSH machine; the path is a remote directory then. */
+      machineId: IdSchema.optional(),
+    }),
     result: ProjectSchema,
   },
   'projects.remove': {
@@ -1053,6 +1059,60 @@ export const methods = {
   'diagnostics.get': {
     params: threadIdParam,
     result: DiagnosticsSummarySchema,
+  },
+  /**
+   * Remote machines reached over SSH. Desktop-only: nothing here joins the remote
+   * policy allowlist for paired devices. Secret fields are sent once and stored under
+   * the secret bridge; every view of a machine reports only the booleans.
+   */
+  'machines.list': {
+    params: EmptyObjectSchema,
+    result: z.object({ machines: MachineSchema.array() }),
+  },
+  /** Connects once to verify auth and record the host key; throws before saving on failure. */
+  'machines.add': {
+    params: z.object({
+      label: z.string().min(1).max(120),
+      host: z.string().min(1).max(253),
+      port: z.number().int().positive().max(65535).optional(),
+      username: z.string().min(1).max(120),
+      authMethod: z.enum(['password', 'key']),
+      password: z.string().optional(),
+      keyText: z.string().optional(),
+      keyPath: z.string().optional(),
+      passphrase: z.string().optional(),
+    }),
+    result: MachineSchema,
+  },
+  /** Secret fields are optional; an empty string clears the stored value. */
+  'machines.update': {
+    params: z.object({
+      id: IdSchema,
+      label: z.string().min(1).max(120).optional(),
+      host: z.string().min(1).max(253).optional(),
+      port: z.number().int().positive().max(65535).optional(),
+      username: z.string().min(1).max(120).optional(),
+      password: z.string().optional(),
+      keyText: z.string().optional(),
+      keyPath: z.string().optional(),
+      passphrase: z.string().optional(),
+    }),
+    result: MachineSchema,
+  },
+  /** Refused with `conflict` while a project still references the machine. */
+  'machines.remove': {
+    params: idParam,
+    result: EmptyObjectSchema,
+  },
+  /** Reconnects to verify auth and the host key; throws on failure. */
+  'machines.test': {
+    params: idParam,
+    result: z.object({ hostKeyFingerprint: z.string() }),
+  },
+  /** Clears the stored host key after a fingerprint change; the next connect re-trusts. */
+  'machines.retrust': {
+    params: z.object({ id: IdSchema, confirm: z.literal(true) }),
+    result: EmptyObjectSchema,
   },
 } satisfies Record<string, RpcMethodDefinition>;
 

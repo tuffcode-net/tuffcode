@@ -563,3 +563,100 @@ describe('threads service', () => {
     expect(ctx.repos.messages.list(thread.id).map((message) => message.role)).toEqual(['user']);
   });
 });
+
+describe('threads on a remote machine', () => {
+  let ctx: TestContext;
+
+  beforeEach(async () => {
+    ctx = createTestContext();
+    addTestProvider(ctx.repos);
+    ctx.repos.providers.upsert({ id: 'prv_api', kind: 'anthropic', label: 'API provider', config: {} });
+  });
+
+  afterEach(() => {
+    ctx.dispose();
+  });
+
+  function addMachine() {
+    return ctx.repos.sshMachines.create({
+      id: 'mach_test',
+      label: 'vps',
+      host: '203.0.113.5',
+      port: 22,
+      username: 'deploy',
+      authMethod: 'password',
+      keySource: null,
+      keyPath: null,
+      secretRef: 'ssh:mach_test',
+      hasPassphrase: false,
+      platform: 'linux',
+      now: new Date().toISOString(),
+    });
+  }
+
+  async function addRemoteProject() {
+    addMachine();
+    return ctx.repos.projects.add({
+      id: 'prj_remote',
+      name: 'remote app',
+      path: '/srv/app',
+      defaultBranch: 'main',
+      createdAt: new Date().toISOString(),
+      machineId: 'mach_test',
+    });
+  }
+
+  it('forces folder mode for a remote project and refuses a worktree', async () => {
+    const project = await addRemoteProject();
+    const thread = await createThread(ctx.repos, {
+      projectId: project.id,
+      providerId: 'prv_api',
+      modelId: 'model-x',
+      executionMode: 'work',
+      permissionMode: 'ask',
+      workspace: 'worktree',
+    });
+    expect(thread.worktreePath).toBe('/srv/app');
+    expect(thread.branch).toBeNull();
+    expect(thread.baseBranch).toBe('main');
+  });
+
+  it('refuses a CLI provider kind for a remote project', async () => {
+    const project = await addRemoteProject();
+    await expect(
+      createThread(ctx.repos, {
+        projectId: project.id,
+        providerId: 'prv_test',
+        modelId: 'model-x',
+        executionMode: 'work',
+        permissionMode: 'ask',
+      }),
+    ).rejects.toMatchObject({ code: 'provider-unavailable' });
+  });
+
+  it('allows an anthropic provider for a remote project', async () => {
+    const project = await addRemoteProject();
+    const thread = await createThread(ctx.repos, {
+      projectId: project.id,
+      providerId: 'prv_api',
+      modelId: 'model-x',
+      executionMode: 'work',
+      permissionMode: 'ask',
+    });
+    expect(thread.providerId).toBe('prv_api');
+  });
+
+  it('applies the same refusal on a provider switch', async () => {
+    const project = await addRemoteProject();
+    const thread = await createThread(ctx.repos, {
+      projectId: project.id,
+      providerId: 'prv_api',
+      modelId: 'model-x',
+      executionMode: 'work',
+      permissionMode: 'ask',
+    });
+    expect(() =>
+      updateThread(ctx.repos, { id: thread.id, providerId: 'prv_test', modelId: 'model-y' }),
+    ).toThrow();
+  });
+});

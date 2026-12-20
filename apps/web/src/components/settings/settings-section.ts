@@ -5,6 +5,7 @@
 export const SETTINGS_SECTIONS = [
   'appearance',
   'models',
+  'machines',
   'remote',
   'your-tuffcode',
   'capabilities',
@@ -25,6 +26,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 export const SETTINGS_SECTION_LABEL: Record<SettingsSection, string> = {
   appearance: 'Appearance',
   models: 'Models',
+  machines: 'Machines',
   remote: 'Remote access',
   'your-tuffcode': 'Your Tuffcode',
   capabilities: 'Capabilities',

@@ -47,6 +47,56 @@ export interface TurnContext {
    * callers leave it unset and each request gets a fresh budget.
    */
   retryBudget?: TurnRetryBudget;
+  /**
+   * Set only for a turn whose project lives on a remote SSH machine: the harness tools
+   * then run there. `platform` is the machine's platform, never the desktop's.
+   */
+  remote?: RemoteTurnContext;
+}
+
+/** Where a remote turn's tools execute. */
+export interface RemoteTurnContext {
+  machineId: string;
+  platform: 'linux' | 'darwin';
+  label: string;
+}
+
+/**
+ * The server-owned port every remote harness tool routes through: one exec channel
+ * (merged output, the same shape `runProcess` produces) and one SFTP write. Secrets
+ * never cross it; the pool resolves them on the server side.
+ */
+export interface RemoteMachinePort {
+  exec(request: RemoteMachineExecRequest): Promise<RemoteMachineExecResult>;
+  write(request: RemoteMachineWriteRequest): Promise<void>;
+}
+
+export interface RemoteMachineExecRequest {
+  machineId: string;
+  command: string;
+  cwd?: string;
+  timeoutMs?: number;
+  idleTimeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+/** The same outcome shape the local `runProcess` produces. */
+export interface RemoteMachineExecResult {
+  output: string;
+  code: number | null;
+  timedOut: boolean;
+  failedToRun: boolean;
+  aborted: boolean;
+  /** The exit-code marker never arrived (a killed or truncated stream). */
+  truncated?: boolean;
+  spawnError?: string;
+}
+
+export interface RemoteMachineWriteRequest {
+  machineId: string;
+  path: string;
+  /** Base64 content the caller encoded; the pool decodes it on the machine. */
+  contentBase64: string;
 }
 
 /**
@@ -210,6 +260,12 @@ export interface AdapterDeps {
    * or throws never turns a successful write into a failure.
    */
   diagnostics?: DiagnosticsPort;
+  /**
+   * Runs one harness tool command on the remote machine of the turn's project. Built
+   * once by the server next to the other deps; the harness tools route through it only
+   * when `ctx.remote` is set.
+   */
+  remoteExec?: RemoteMachinePort;
 }
 
 /**
