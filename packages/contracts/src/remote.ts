@@ -25,6 +25,10 @@ export const RemoteSettingsSchema = z.object({
    * explicitly accepted that. The normal path is an HTTPS public URL.
    */
   allowInsecureLan: z.boolean().default(false),
+  /** Remembered consent for exposing the server through the opentunnel.xyz relay. */
+  tunnelConsent: z.boolean().default(false),
+  /** The route label the server generated, empty until the first tunnel start. */
+  tunnelRoute: z.string().default(''),
 });
 export type RemoteSettings = z.infer<typeof RemoteSettingsSchema>;
 /**
@@ -63,6 +67,8 @@ export const DEFAULT_REMOTE_SETTINGS: RemoteSettings = {
   publicUrl: '',
   allowedOrigins: [],
   allowInsecureLan: false,
+  tunnelConsent: false,
+  tunnelRoute: '',
 };
 
 /**
@@ -118,6 +124,18 @@ export const PairCreateResultSchema = z.object({
   expiresAt: z.string(),
 });
 export type PairCreateResult = z.infer<typeof PairCreateResultSchema>;
+
+/** Live state of the opentunnel.xyz relay connection, read over the `remote.tunnel` RPC. */
+export const RemoteTunnelStatusSchema = z.object({
+  state: z.enum(['off', 'connecting', 'ready', 'error']),
+  url: z.string().optional(),
+  error: z.string().optional(),
+});
+export type RemoteTunnelStatus = z.infer<typeof RemoteTunnelStatusSchema>;
+
+/** Body of POST /pair/create. `tunnel: true` asks for the relay URL. */
+export const PairCreateRequestSchema = z.object({ tunnel: z.boolean().optional() });
+export type PairCreateRequest = z.infer<typeof PairCreateRequestSchema>;
 
 export const PairClaimRequestSchema = z.object({
   code: PairingCodeSchema,

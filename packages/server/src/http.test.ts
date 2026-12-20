@@ -65,6 +65,10 @@ interface Harness {
   db: DatabaseSync;
   env: TempEnv;
   webRoot: string;
+  /** The dedicated tunnel target listener when the harness started one. */
+  tunnelPort?: number;
+  setTunnelUrl(url: string | undefined): void;
+  tunnelUrl(): string | undefined;
   now(): number;
   advance(ms: number): void;
   url(path: string): string;
@@ -91,6 +95,7 @@ async function startHarness(
     withWebRoot?: boolean;
     listenHost?: string;
     allowSessionAuth?: boolean;
+    withTunnel?: boolean;
   } = {},
 ): Promise<Harness> {
   const env = createTempEnv();
@@ -104,6 +109,8 @@ async function startHarness(
   let remote: RemoteSettings = { ...DEFAULT_REMOTE_SETTINGS, ...options.remote };
   const webRoot = options.withWebRoot === false ? undefined : writeWebRoot();
   const sockets = createRemoteSockets();
+  const TUNNEL_HOSTNAME = 'r1.a1b2c3d4.opentunnel.xyz';
+  let tunnelUrl: string | undefined = `https://${TUNNEL_HOSTNAME}`;
   const server = createHttpServer({
     version: '9.9.9',
     startedAt: START,
@@ -115,6 +122,7 @@ async function startHarness(
     verifySession: sessions.verify,
     sockets,
     allowSessionAuth: options.allowSessionAuth ?? true,
+    getTunnelUrl: () => tunnelUrl,
   });
   await new Promise<void>((resolve) => {
     server.listen(0, options.listenHost ?? '127.0.0.1', () => resolve());
@@ -122,6 +130,33 @@ async function startHarness(
   const address = server.address();
   if (address === null || typeof address === 'string') throw new Error('no port');
   const port = (address as AddressInfo).port;
+
+  let tunnelServer: Server | undefined;
+  let tunnelPort: number | undefined;
+  if (options.withTunnel === true) {
+    tunnelServer = createHttpServer({
+      version: '9.9.9',
+      startedAt: START,
+      webRoot,
+      getRemote: () => remote,
+      sessions: repos.remoteSessions,
+      pairing,
+      verifyToken: (candidate) => candidate === token,
+      verifySession: sessions.verify,
+      sockets,
+      allowSessionAuth: true,
+      tunnelled: true,
+      getTunnelHostname: () => TUNNEL_HOSTNAME,
+      getTunnelUrl: () => tunnelUrl,
+    });
+    await new Promise<void>((resolve) => {
+      tunnelServer?.listen(0, '127.0.0.1', () => resolve());
+    });
+    const tunnelAddress = tunnelServer.address();
+    if (tunnelAddress === null || typeof tunnelAddress === 'string') throw new Error('no port');
+    tunnelPort = (tunnelAddress as AddressInfo).port;
+  }
+
   return {
     server,
     port,
@@ -136,12 +171,23 @@ async function startHarness(
     db,
     env,
     webRoot: webRoot ?? '',
+    tunnelPort,
+    setTunnelUrl: (url) => {
+      tunnelUrl = url;
+    },
+    tunnelUrl: () => tunnelUrl,
     now: () => nowMs,
     advance: (ms) => {
       nowMs += ms;
     },
     url: (path) => `http://127.0.0.1:${port}${path}`,
     close: async () => {
+      if (tunnelServer !== undefined) {
+        tunnelServer.closeAllConnections();
+        await new Promise<void>((resolve) => {
+          tunnelServer?.close(() => resolve());
+        });
+      }
       server.closeAllConnections();
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
@@ -160,6 +206,28 @@ function requestWithHost(port: number, path: string, host: string): Promise<numb
     (response) => {
       response.resume();
       resolve(response.statusCode ?? 0);
+    },
+  );
+  request.on('error', reject);
+  request.end();
+  return promise;
+}
+
+/** Raw GET with a Host header, so the CSP a proxied page carries can be read. */
+function getWithHost(port: number, path: string, host: string): Promise<RawResponse> {
+  const { promise, resolve, reject } = Promise.withResolvers<RawResponse>();
+  const request = httpRequest(
+    { host: '127.0.0.1', port, path, method: 'GET', headers: { host } },
+    (response) => {
+      const chunks: Buffer[] = [];
+      response.on('data', (chunk: Buffer) => chunks.push(chunk));
+      response.on('end', () => {
+        resolve({
+          status: response.statusCode ?? 0,
+          headers: response.headers,
+          body: Buffer.concat(chunks).toString('utf8'),
+        });
+      });
     },
   );
   request.on('error', reject);
@@ -213,6 +281,14 @@ function postJson(
 
 function cookieToken(response: Response): string {
   const header = response.headers.get('set-cookie') ?? '';
+  const match = new RegExp(`${REMOTE_SESSION_COOKIE}=([0-9a-f]{64})`).exec(header);
+  if (match?.[1] === undefined) throw new Error(`no session cookie in ${header}`);
+  return match[1];
+}
+
+/** Same as cookieToken for the raw shape `postJson` resolves. */
+function cookieFromRaw(headers: IncomingHttpHeaders): string {
+  const header = (headers['set-cookie'] ?? []).join('; ');
   const match = new RegExp(`${REMOTE_SESSION_COOKIE}=([0-9a-f]{64})`).exec(header);
   if (match?.[1] === undefined) throw new Error(`no session cookie in ${header}`);
   return match[1];
@@ -882,5 +958,120 @@ describe('http surface', () => {
     expect(row).toBeDefined();
     expect(row?.['token_hash']).toBe(hashSecret(token));
     expect(row?.['token_hash']).not.toBe(token);
+  });
+
+  it('refuses every bearer endpoint on the tunnelled listener, including a spoofed loopback Host', async () => {
+    harness = await startHarness({ remote: PAIRING_REMOTE, withTunnel: true });
+    const tunnelPort = harness.tunnelPort;
+    if (tunnelPort === undefined) throw new Error('the tunnel listener did not start');
+
+    // A tunnelled request has a loopback peer, so the loopback-spoof case is the real
+    // one: even a valid bearer token with a loopback Host must gain nothing.
+    const created = await postJson(tunnelPort, '/pair/create', {}, {
+      host: `127.0.0.1:${tunnelPort}`,
+      authorization: `Bearer ${harness.token}`,
+    });
+    expect(created.status).toBe(403);
+    expect(JSON.parse(created.body)).toMatchObject({ error: 'forbidden' });
+
+    const listed = await fetch(`http://127.0.0.1:${tunnelPort}/remote/sessions`, {
+      headers: { authorization: `Bearer ${harness.token}` },
+    });
+    expect(listed.status).toBe(403);
+
+    const revoked = await postJson(tunnelPort, '/remote/sessions/revoke', { all: true }, {
+      host: `127.0.0.1:${tunnelPort}`,
+      authorization: `Bearer ${harness.token}`,
+    });
+    expect(revoked.status).toBe(403);
+
+    // The same bearer token keeps working on the desktop listener.
+    const desktop = await fetch(harness.url('/remote/sessions'), {
+      headers: { authorization: `Bearer ${harness.token}` },
+    });
+    expect(desktop.status).toBe(200);
+  });
+
+  it('answers pair create with the tunnel URL from the desktop listener', async () => {
+    harness = await startHarness({ remote: PAIRING_REMOTE });
+    const response = await fetch(harness.url('/pair/create'), {
+      method: 'POST',
+      headers: { authorization: `Bearer ${harness.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ tunnel: true }),
+    });
+    expect(response.status).toBe(201);
+    const created = PairCreateResultSchema.parse(await response.json());
+    expect(created.url.startsWith('https://r1.a1b2c3d4.opentunnel.xyz/pair?code=')).toBe(true);
+    expect(created.url).toContain(`/pair?code=${created.code}`);
+
+    // Before the tunnel is ready the URL is undefined, and the answer says so.
+    harness.setTunnelUrl(undefined);
+    const pending = await fetch(harness.url('/pair/create'), {
+      method: 'POST',
+      headers: { authorization: `Bearer ${harness.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ tunnel: true }),
+    });
+    expect(pending.status).toBe(400);
+    expect(await pending.json()).toMatchObject({ error: 'tunnel-not-ready' });
+
+    // An absent body still means the LAN base, today's path.
+    const lan = await fetch(harness.url('/pair/create'), {
+      method: 'POST',
+      headers: { authorization: `Bearer ${harness.token}` },
+    });
+    expect(lan.status).toBe(201);
+    const lanResult = PairCreateResultSchema.parse(await lan.json());
+    expect(lanResult.url.startsWith('http://192.168.1.20:4310/pair?code=')).toBe(true);
+
+    // A malformed body is a 400, never a silent LAN fallback.
+    const malformed = await fetch(harness.url('/pair/create'), {
+      method: 'POST',
+      headers: { authorization: `Bearer ${harness.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ tunnel: 'yes' }),
+    });
+    expect(malformed.status).toBe(400);
+  });
+
+  it('issues a Secure session cookie for a tunnel claim and refuses a foreign origin', async () => {
+    harness = await startHarness({ remote: PAIRING_REMOTE, withTunnel: true });
+    const tunnelPort = harness.tunnelPort;
+    if (tunnelPort === undefined) throw new Error('the tunnel listener did not start');
+    const origin = 'https://r1.a1b2c3d4.opentunnel.xyz';
+
+    const claimed = await postJson(tunnelPort, '/pair/claim', {
+      code: await createCode(harness),
+      deviceName: 'Phone over tunnel',
+    }, { host: 'r1.a1b2c3d4.opentunnel.xyz', origin });
+    expect(claimed.status).toBe(201);
+    expect((claimed.headers['set-cookie'] ?? []).join('; ')).toContain('Secure');
+    expect((claimed.headers['set-cookie'] ?? []).join('; ')).toContain('HttpOnly');
+    const claimedBody = PairClaimResultSchema.parse(JSON.parse(claimed.body));
+    expect(claimedBody.session.deviceName).toBe('Phone over tunnel');
+    expect(harness.sessions.verify(cookieFromRaw(claimed.headers))?.deviceName).toBe(
+      'Phone over tunnel',
+    );
+
+    const foreign = await postJson(tunnelPort, '/pair/claim', {
+      code: await createCode(harness),
+      deviceName: 'Evil',
+    }, { host: 'r1.a1b2c3d4.opentunnel.xyz', origin: 'https://evil.example' });
+    expect(foreign.status).toBe(403);
+  });
+
+  it('serves the tunnel page with a CSP that names the wss tunnel origin', async () => {
+    harness = await startHarness({ remote: PAIRING_REMOTE, withTunnel: true });
+    const tunnelPort = harness.tunnelPort;
+    if (tunnelPort === undefined) throw new Error('the tunnel listener did not start');
+
+    const shell = await getWithHost(tunnelPort, '/', 'r1.a1b2c3d4.opentunnel.xyz');
+    expect(shell.status).toBe(200);
+    const csp = (shell.headers['content-security-policy'] ?? '').toString();
+    expect(csp).toContain('wss://r1.a1b2c3d4.opentunnel.xyz');
+    expect(csp).toContain('https://r1.a1b2c3d4.opentunnel.xyz');
+
+    // A neighbour host is refused on the tunnel listener, as everywhere else.
+    expect(
+      await requestWithHost(tunnelPort, '/', 'evil-phone.example.ts.net'),
+    ).toBe(403);
   });
 });

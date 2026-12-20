@@ -48,7 +48,7 @@ test('the pairing countdown ticks once per second while the code is live', async
   });
 
   await openSettingsSection(page, 'Remote access');
-  await page.getByRole('button', { name: 'Create pairing link' }).click();
+  await page.getByRole('button', { name: 'Pair on this network' }).click();
 
   const countdown = page.getByTestId('pairing-countdown');
   await expect(countdown).toBeVisible();
@@ -63,4 +63,82 @@ test('the pairing countdown ticks once per second while the code is live', async
 
   expect(samples[1]).toBeLessThan(samples[0]!);
   expect(samples[2]).toBeLessThan(samples[1]!);
+});
+
+test('one click on Pair on this network enables remote access and shows the QR', async ({
+  session,
+  rpc,
+}) => {
+  const { page } = session;
+
+  // Factory defaults: enabled false, bind 127.0.0.1, no publicUrl. A fake LAN publicUrl
+  // keeps the code issuance deterministic on hosts without an RFC1918 interface.
+  await rpc.request('settings.set', {
+    patch: {
+      remote: {
+        enabled: false,
+        bindHost: '127.0.0.1',
+        port: 4310,
+        publicUrl: 'http://192.168.1.20:4310',
+        allowedOrigins: [],
+        allowInsecureLan: false,
+      },
+    },
+  });
+
+  await openSettingsSection(page, 'Remote access');
+  await page.getByRole('button', { name: 'Pair on this network' }).click();
+  await expect(page.getByTestId('remote-listen-line')).toContainText('plain HTTP');
+  await expect(page.getByTestId('pairing-countdown')).toBeVisible();
+  // The click persisted the settings: the enable checkbox is checked and the draft is clean.
+  await expect(page.getByRole('checkbox').first()).toBeChecked();
+});
+
+test('the tunnel consent appears before the first exposure and is remembered', async ({
+  session,
+  rpc,
+}) => {
+  const { page } = session;
+
+  // Factory defaults with the consent never accepted, so the first click has to ask.
+  // The run is hermetic: OPENTUNNEL_API points at an unused loopback port, so the relay
+  // fails fast and no test traffic reaches the real relay.
+  await rpc.request('settings.set', {
+    patch: {
+      remote: {
+        enabled: false,
+        bindHost: '127.0.0.1',
+        port: 4310,
+        publicUrl: '',
+        allowedOrigins: [],
+        allowInsecureLan: false,
+        tunnelConsent: false,
+      },
+    },
+  });
+
+  await openSettingsSection(page, 'Remote access');
+  await page.getByRole('button', { name: 'Pair device' }).click();
+  await expect(page.getByTestId('tunnel-consent')).toBeVisible();
+
+  // Cancel leaves everything off: the enable checkbox stays unchecked.
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByTestId('tunnel-consent')).toBeHidden();
+  await expect(page.getByRole('checkbox').first()).not.toBeChecked();
+
+  // The second click asks again, and accepting continues in the same gesture.
+  await page.getByRole('button', { name: 'Pair device' }).click();
+  await expect(page.getByTestId('tunnel-consent')).toBeVisible();
+  await page.getByRole('button', { name: 'Expose to the internet' }).click();
+  await expect(page.getByTestId('tunnel-consent')).toBeHidden();
+  // The click persisted the consent and enabled remote access.
+  await expect(page.getByRole('checkbox').first()).toBeChecked();
+
+  // The setup line shows while the relay connects; against the unreachable relay the
+  // explicit failure text renders and the setup line gives way to it.
+  await expect(page.getByTestId('tunnel-setup').or(page.getByTestId('tunnel-error'))).toBeVisible();
+  await expect(page.getByTestId('tunnel-error')).toContainText(
+    'The relay could not be reached',
+    { timeout: 15_000 },
+  );
 });

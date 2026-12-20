@@ -6,6 +6,7 @@ import {
   type ClientRequest,
   type EventRow,
   type ProviderKind,
+  type RemoteTunnelStatus,
   type RpcMethod,
   type RpcParams,
   type PermissionMode,
@@ -102,6 +103,8 @@ export interface RpcDeps {
   featureHandlers: readonly RpcHandlers[];
   /** Present when the desktop bridge exists; absent leaves the browser methods closed. */
   browser?: Browser;
+  /** Present once the tunnel slice is wired; absent leaves `remote.tunnel` unregistered. */
+  tunnel?: { status(): RemoteTunnelStatus };
 }
 
 export type RpcHandler = (params: unknown) => unknown | Promise<unknown>;
@@ -231,6 +234,10 @@ export function createRpcHandlers(deps: RpcDeps): RpcHandlers {
   // Read only: the settings UI offers these addresses instead of free text. A paired
   // device never calls it, so it stays out of REMOTE_ALLOWED_METHODS.
   define('remote.interfaces', () => ({ candidates: discoverInterfaces(networkInterfaces()) }));
+  // Read only: the single source for the renderer's tunnel setup line and errors. Not
+  // added to REMOTE_ALLOWED_METHODS, so a paired phone cannot call it (default deny).
+  const tunnelStatus = deps.tunnel;
+  if (tunnelStatus !== undefined) define('remote.tunnel', () => tunnelStatus.status());
 
   define('checkpoints.create', ({ threadId, label }) => {
     // The live turn is the one the checkpoint belongs to; between turns it stays null.

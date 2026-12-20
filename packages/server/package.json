@@ -11,10 +11,12 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
+    "@opentunnel/client": "0.7.0",
     "@tuffcode/adapters": "workspace:*",
     "@tuffcode/contracts": "workspace:*",
     "@tuffcode/prompt": "workspace:*",
     "@tuffcode/shared": "workspace:*",
+    "effect": "4.2.1",
     "node-pty": "catalog:",
     "ssh2": "2.0.0",
     "ws": "catalog:",

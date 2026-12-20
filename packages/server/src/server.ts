@@ -58,6 +58,7 @@ import { createProvidersService, type ProvidersService } from './providers/servi
 import { createTerminalHandlers } from './pty/handlers.js';
 import { TerminalService } from './pty/service.js';
 import { createRpcHandlers, type RpcHandlers } from './rpc.js';
+import { createRemoteTunnel, type TunnelClientFactory } from './remote-tunnel.js';
 import { createRunner, type Runner } from './runner/runner.js';
 import { SECRETS_BACKEND_ENV_VAR, envSecretsSelected } from '@tuffcode/contracts';
 import { createSecretBridge, type SecretPort, type Secrets } from './secrets/bridge.js';
@@ -76,6 +77,9 @@ import { createSearchHolder } from './tools/search/holder.js';
 import { createWebSearchTool } from './tools/search/tool.js';
 import type { Subagents } from './subagents/types.js';
 import { createExtraTools } from './tools/extra.js';
+import { createSshPool } from './ssh/pool.js';
+import { createMachineHandlers } from './ssh/rpc.js';
+import { requireLocalThread } from './remote-thread.js';
 import { createRemoteSockets } from './remote-sockets.js';
 import { attachWebSocket, type AttachedWebSocket } from './ws.js';
 
@@ -180,6 +184,8 @@ export interface StartServerOptions {
   logger?: Logger;
   /** Overrides for the persisted remote settings, used by tests and the packaged app. */
   remoteOverrides?: Partial<RemoteSettings>;
+  /** Test seam for the tunnel SDK client; defaults to the real lazy factory. */
+  tunnelClientFactory?: TunnelClientFactory;
   /** Built renderer directory; defaults to `TUFFCODE_WEB_ROOT` or `apps/web/dist`. */
   webRoot?: string;
 }
@@ -294,6 +300,9 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
       accepted: 'env',
     });
   }
+  // One SSH pool over every configured machine. The secret bundle resolves through the
+  // bridge right before each connect; the host key is always verified.
+  const sshPool = createSshPool({ machines: repos.sshMachines, secrets, logger });
   const searchHolder = createSearchHolder({
     secrets,
     settings: () => repos.settings.get(),
@@ -521,6 +530,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
     extraTool: extraTools.run,
     mcpServers: () => mcp.launchMap(),
     diagnostics: postEditDiagnostics,
+    remoteExec: sshPool,
     subagentControl: async (request) => {
       if (subagentsRef === undefined) throw new Error('subagent service is not ready');
       return subagentsRef.control(request);
@@ -594,6 +604,12 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
     diagnostics: (threadId) => {
       const thread = repos.threads.get(threadId);
       if (thread === undefined) return { files: [] };
+      // A remote thread has no local language server: there is no checkout to read.
+      try {
+        requireLocalThread(repos, thread);
+      } catch {
+        return { files: [] };
+      }
       const project = repos.projects.get(thread.projectId);
       const worktree = thread.worktreePath ?? project?.path;
       return worktree === undefined ? { files: [] } : lsp.summaryFor(worktree);
@@ -618,6 +634,73 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
   });
 
   const sockets = createRemoteSockets();
+  // The tunnel service exists before both listeners so their pairing base can read the
+  // relay URL. Its own target listener opens only inside start(), after the handlers
+  // exist, so the closures below may name them before their declarations run.
+  const tunnel = createRemoteTunnel({
+    getRemote,
+    saveRoute: (route) => {
+      // The full remote object plus the new label, the shape of settings.set: the
+      // emitted event keeps the renderer's draft and the server's remote in step, and
+      // the running tunnel ignores the echo.
+      const settings = repos.settings.patch({ remote: { ...remote, tunnelRoute: route } });
+      bus.emit({ kind: 'event', type: 'settings.updated', payload: settings });
+    },
+    createListener: async () => {
+      // The dedicated tunnel target listener: a tunnelled request looks loopback and
+      // carries the visitor's Host, so every bearer endpoint refuses there and the
+      // tunnel serves paired sessions only.
+      const server = createHttpSurface({
+        version,
+        startedAt,
+        webRoot,
+        getRemote,
+        sessions: repos.remoteSessions,
+        pairing,
+        verifyToken,
+        verifySession: sessions.verify,
+        sockets,
+        allowSessionAuth: true,
+        tunnelled: true,
+        getTunnelHostname: () => tunnel.hostname(),
+      });
+      const attached = attachWebSocket(server, {
+        handlers,
+        bus,
+        verifyToken,
+        verifySession: sessions.verify,
+        getRemote,
+        getSettings,
+        sockets,
+        allowSessionAuth: true,
+        tunnelled: true,
+        getTunnelHostname: () => tunnel.hostname(),
+        getRecentWarnings: () => recentWarnings,
+      });
+      try {
+        await listen(server, '127.0.0.1', 0);
+      } catch (error) {
+        await attached.close();
+        server.closeAllConnections();
+        throw error;
+      }
+      const address = server.address();
+      const port = address !== null && typeof address !== 'string' ? address.port : 0;
+      return {
+        target: `127.0.0.1:${port}`,
+        close: async () => {
+          await attached.close();
+          server.closeIdleConnections();
+          server.closeAllConnections();
+          await closeHttp(server);
+        },
+      };
+    },
+    emitWarning,
+    ...(options.tunnelClientFactory === undefined
+      ? {}
+      : { clientFactory: options.tunnelClientFactory }),
+  });
   const httpServer = createHttpSurface({
     version,
     startedAt,
@@ -629,6 +712,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
     verifySession: sessions.verify,
     sockets,
     allowSessionAuth: false,
+    getTunnelUrl: () => tunnel.status().url,
   });
   const handlers = createRpcHandlers({
     repos,
@@ -647,11 +731,13 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
     mcp,
     peers,
     search: searchHolder,
+    tunnel,
     featureHandlers: [
       createTerminalHandlers(terminals),
       createTodoHandlers({ todos }),
       createFileHandlers({ repos }),
       createPluginHandlers({ plugins }),
+      createMachineHandlers({ machines: repos.sshMachines, pool: sshPool, secrets }),
       ...(options.featureHandlers ?? []),
     ],
   });
@@ -687,6 +773,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
       verifySession: sessions.verify,
       sockets,
       allowSessionAuth: true,
+      getTunnelUrl: () => tunnel.status().url,
     });
     const attached = attachWebSocket(server, {
       handlers,
@@ -764,12 +851,24 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
     if (event.peerId !== undefined) return;
     if (event.type !== 'settings.updated') return;
     const next = event.payload.remote;
-    if (JSON.stringify(next) === JSON.stringify(remote)) return;
-    void reconfigureRemote(next).catch((error: unknown) => {
+    // reconfigureRemote runs first so the tunnel predicate reads the new settings; its
+    // synchronous prefix replaces `remote` before any await.
+    if (JSON.stringify(next) !== JSON.stringify(remote)) {
+      void reconfigureRemote(next).catch((error: unknown) => {
+        const detail = error instanceof Error ? error.message : String(error);
+        emitWarning({
+          message: `Remote access could not be reconfigured for ${next.bindHost}:${next.port} (${errorCode(error)}). ${detail}`,
+          code: 'remote-reconfigure-failed',
+        });
+      });
+    }
+    // The tunnel predicate is cheap and idempotent while running, so every settings
+    // change reaches it: a repeat click after a failure restarts the setup.
+    void tunnel.reconfigure(next).catch((error: unknown) => {
       const detail = error instanceof Error ? error.message : String(error);
       emitWarning({
-        message: `Remote access could not be reconfigured for ${next.bindHost}:${next.port} (${errorCode(error)}). ${detail}`,
-        code: 'remote-reconfigure-failed',
+        message: `The remote access tunnel could not be reconfigured (${errorCode(error)}). ${detail}`,
+        code: 'remote-tunnel-failed',
       });
     });
   });
@@ -783,10 +882,12 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
     await subagents.dispose();
     await runner.disposeAll();
     mcp.dispose();
+    sshPool.dispose();
     secrets.dispose();
     browser.dispose();
     await terminals.disposeAll();
     await lsp.dispose();
+    await tunnel.dispose();
     await closeRemoteListener();
     await ws.close();
     httpServer.closeIdleConnections();
@@ -811,6 +912,9 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
   }
   const port = (address as AddressInfo).port;
   await openRemoteListener();
+  // The tunnel predicate decides at boot: a persisted consent with remote access on
+  // starts the setup, everything else keeps it off.
+  void tunnel.reconfigure(remote);
   // Persisted links open after both listeners are up, so a reconnect never races a
   // half-started server. Each link is independent; a peer that is down is reported
   // disconnected and retried without blocking startup or local RPC.

@@ -5,6 +5,7 @@ import { networkInterfaces } from 'node:os';
 import { extname, resolve, sep } from 'node:path';
 import {
   PairClaimRequestSchema,
+  PairCreateRequestSchema,
   REMOTE_SESSION_COOKIE,
   REMOTE_SESSION_TTL_MS,
   RemoteSessionListSchema,
@@ -59,6 +60,17 @@ export interface HttpServerOptions {
    * desktop loopback listener, so switching the feature off closes that path entirely.
    */
   allowSessionAuth: boolean;
+  /**
+   * True only on the dedicated tunnel target listener. Every bearer endpoint refuses
+   * there before anything else: the relay forwards encrypted bytes a local client
+   * terminated, so a tunnelled request looks loopback and the bearer token must never
+   * cross the internet. The tunnel serves paired sessions only.
+   */
+  tunnelled?: boolean;
+  /** The tunnel hostname, read per request and accepted beside loopback hosts. */
+  getTunnelHostname?: () => string | undefined;
+  /** The absolute tunnel URL while it is ready, or undefined before that. */
+  getTunnelUrl?: () => string | undefined;
 }
 
 const IPV4_LOOPBACK = /^127\./;
@@ -173,11 +185,25 @@ function parseOrigin(origin: string | undefined): URL | undefined {
  * pairing origin the server publishes, derived from the same resolver that builds the
  * link, so a scanned pairing URL, which names the configured public address, works
  * without a hand-written allowed origin and with the same authority the link carries.
+ *
+ * `tunnelHostname` is the opentunnel.xyz relay hostname, read per request and only
+ * passed on the dedicated tunnel listener, where a tunnelled request carries the
+ * visitor's own Host: the tunnel hostname is accepted beside loopback there and
+ * everything else stays refused.
  */
 export function isAllowedHost(
   host: string | undefined,
   remote: RemoteSettings,
+  tunnelHostname?: string | undefined,
 ): boolean {
+  if (
+    tunnelHostname !== undefined &&
+    host !== undefined &&
+    host.length > 0 &&
+    hostnameOf(host).toLowerCase() === tunnelHostname.toLowerCase()
+  ) {
+    return true;
+  }
   if (isLoopbackHost(host)) return true;
   if (!remote.enabled) return false;
   if (host === undefined || host.length === 0) return false;
@@ -253,11 +279,13 @@ export function buildContentSecurityPolicy(origin: string | undefined): string {
  * Scheme and host of the request as the browser sees them. A reverse proxy in front of
  * the loopback listener (Tailscale Serve) terminates TLS, so the forwarded scheme is
  * honoured under the same rule as the cookie: only for a loopback peer and only when a
- * public address is configured.
+ * public address is configured. A tunnelled request always counts as https: the phone
+ * connected over real TLS that the local tunnel client terminated.
  */
-function originOf(request: IncomingMessage): string | undefined {
+function originOf(request: IncomingMessage, tunnelled = false): string | undefined {
   const host = request.headers.host;
   if (typeof host !== 'string' || host.length === 0) return undefined;
+  if (tunnelled) return `https://${host}`;
   // Display only: this builds the CSP and a fallback pairing origin for the host the
   // browser already used. It grants nothing, so the forwarded scheme is fine here; the
   // cookie decision uses the strict isSecureRequest rule instead.
@@ -311,13 +339,14 @@ function writeJson(
   status: number,
   body: unknown,
   extra: Record<string, string> = {},
+  tunnelled = false,
 ): void {
   const payload = JSON.stringify(body);
   response.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(payload),
     'cache-control': 'no-store',
-    ...securityHeaders(buildContentSecurityPolicy(originOf(request))),
+    ...securityHeaders(buildContentSecurityPolicy(originOf(request, tunnelled))),
     ...corsHeaders(request),
     ...extra,
   });
@@ -330,8 +359,9 @@ function writeError(
   response: ServerResponse,
   status: number,
   error: string,
+  tunnelled = false,
 ): void {
-  writeJson(request, response, status, { error });
+  writeJson(request, response, status, { error }, {}, tunnelled);
 }
 
 function writeErrorDetail(
@@ -340,8 +370,9 @@ function writeErrorDetail(
   status: number,
   code: string,
   message: string,
+  tunnelled = false,
 ): void {
-  writeJson(request, response, status, { error: code, message });
+  writeJson(request, response, status, { error: code, message }, {}, tunnelled);
 }
 
 function extractBearer(request: IncomingMessage): string | undefined {
@@ -463,13 +494,14 @@ function serveFile(
   file: StaticFile,
   cacheControl: string,
   extra: Record<string, string> = {},
+  tunnelled = false,
 ): void {
   const size = statSync(file.path).size;
   response.writeHead(200, {
     'content-type': file.contentType,
     'content-length': size,
     'cache-control': cacheControl,
-    ...securityHeaders(buildContentSecurityPolicy(originOf(request))),
+    ...securityHeaders(buildContentSecurityPolicy(originOf(request, tunnelled))),
     ...extra,
   });
   if (request.method === 'HEAD') {
@@ -488,16 +520,17 @@ function serveIndex(
   response: ServerResponse,
   webRoot: string,
   extra: Record<string, string> = {},
+  tunnelled = false,
 ): void {
   const indexPath = resolve(webRoot, INDEX_FILE);
   let html: string;
   try {
     html = readFileSync(indexPath, 'utf8');
   } catch {
-    writeError(request, response, 404, 'not-found');
+    writeError(request, response, 404, 'not-found', tunnelled);
     return;
   }
-  const csp = buildContentSecurityPolicy(originOf(request));
+  const csp = buildContentSecurityPolicy(originOf(request, tunnelled));
   const body = renderIndexHtml(html, csp);
   response.writeHead(200, {
     'content-type': 'text/html; charset=utf-8',
@@ -523,9 +556,16 @@ function pairingUrl(origin: string, code: string): string {
  * True when the browser reached this server over TLS. The Node listener itself is plain
  * HTTP, so TLS always comes from a proxy in front of it. `x-forwarded-proto` is
  * client-controlled on a LAN, so it is only believed when a public address is
- * configured and the request itself arrived over loopback.
+ * configured and the request itself arrived over loopback. A tunnelled request counts
+ * as secure outright: the phone connected over real TLS that the local tunnel client
+ * terminated.
  */
-function isSecureRequest(request: IncomingMessage, remote: RemoteSettings): boolean {
+function isSecureRequest(
+  request: IncomingMessage,
+  remote: RemoteSettings,
+  tunnelled = false,
+): boolean {
+  if (tunnelled) return true;
   if (remote.publicUrl.trim().length === 0) return false;
   if (!isLoopbackAddress(request.socket.remoteAddress)) return false;
   const forwarded = request.headers['x-forwarded-proto'];
@@ -539,13 +579,15 @@ function isSecureRequest(request: IncomingMessage, remote: RemoteSettings): bool
  * Scheme the browser used for this request. The listener itself is plain HTTP, so TLS
  * always comes from a proxy. `x-forwarded-proto` is client-controlled on a LAN, so it is
  * believed only under the same rule as the session cookie: a loopback peer and a
- * configured public address. Otherwise the socket decides.
+ * configured public address. Otherwise the socket decides. A tunnelled request is
+ * always https: the relay forwards TLS the local tunnel client terminated.
  */
 export function requestScheme(
   request: IncomingMessage,
   remote: RemoteSettings,
+  tunnelled = false,
 ): 'http' | 'https' {
-  if (isSecureRequest(request, remote)) return 'https';
+  if (tunnelled || isSecureRequest(request, remote)) return 'https';
   // A TLS listener reports itself on the socket; the plain listener has no such field.
   return 'encrypted' in request.socket && request.socket.encrypted === true ? 'https' : 'http';
 }
@@ -566,46 +608,63 @@ export function createHttpServer(options: HttpServerOptions): Server {
   const createLimiter = createRateLimiter(PAIRING_CREATE_LIMIT, RATE_WINDOW_MS);
   const claimLimiter = createRateLimiter(PAIRING_CLAIM_LIMIT, RATE_WINDOW_MS);
   const webRoot = options.webRoot === undefined ? undefined : resolve(options.webRoot);
+  const tunnelled = options.tunnelled === true;
+  const tunnelHostname = (): string | undefined =>
+    tunnelled ? options.getTunnelHostname?.() : undefined;
 
   function handleBootstrap(request: IncomingMessage, response: ServerResponse): void {
     if (!options.allowSessionAuth) {
       // This listener serves the desktop app and never accepts a session cookie. A
       // distinct answer keeps a browser here from looking like an unpaired remote peer,
       // which would otherwise offer a pairing form and consume a one-time code.
-      writeError(request, response, 403, 'session-auth-unsupported');
+      writeError(request, response, 403, 'session-auth-unsupported', tunnelled);
       return;
     }
     const session = options.verifySession(
       readCookie(request.headers.cookie, REMOTE_SESSION_COOKIE),
     );
     if (session === undefined) {
-      writeError(request, response, 401, 'unauthorized');
+      writeError(request, response, 401, 'unauthorized', tunnelled);
       return;
     }
     // The OS home path is not part of what a paired device needs, and it is the first
     // fact a shell would use to find the token and the provider keys. It stays out.
     const identity: DeviceIdentity = { deviceId: options.sessions.ensureDeviceId() };
-    writeJson(request, response, 200, {
-      ...identity,
-      port: request.socket.localPort ?? 0,
-      version: options.version,
-      platform: process.platform,
-      wsPath: '/ws',
-      remote: true,
-      deviceName: session.deviceName,
-    });
+    writeJson(
+      request,
+      response,
+      200,
+      {
+        ...identity,
+        port: request.socket.localPort ?? 0,
+        version: options.version,
+        platform: process.platform,
+        wsPath: '/ws',
+        remote: true,
+        deviceName: session.deviceName,
+      },
+      {},
+      tunnelled,
+    );
   }
 
   async function handlePairCreate(
     request: IncomingMessage,
     response: ServerResponse,
   ): Promise<void> {
+    if (tunnelled) {
+      // The bearer token never crosses the internet, and a tunnelled request looks
+      // loopback, so even a stolen loopback Host gains nothing here: the endpoints the
+      // token opens are closed on the tunnel listener outright.
+      writeError(request, response, 403, 'forbidden', tunnelled);
+      return;
+    }
     if (!isLoopbackAddress(request.socket.remoteAddress) || !isLoopbackHost(request.headers.host)) {
-      writeError(request, response, 403, 'forbidden');
+      writeError(request, response, 403, 'forbidden', tunnelled);
       return;
     }
     if (!options.verifyToken(extractBearer(request))) {
-      writeError(request, response, 401, 'unauthorized');
+      writeError(request, response, 401, 'unauthorized', tunnelled);
       return;
     }
     const remote = getRemote();
@@ -616,14 +675,54 @@ export function createHttpServer(options: HttpServerOptions): Server {
         400,
         'remote-disabled',
         'Turn on remote access before creating a pairing link',
+        tunnelled,
       );
       return;
     }
     if (!createLimiter.take(remoteAddressKey(request.socket.remoteAddress))) {
-      writeError(request, response, 429, 'rate-limited');
+      writeError(request, response, 429, 'rate-limited', tunnelled);
       return;
     }
-    const base = resolvePairingBase(remote, originOf(request), networkInterfaces());
+    let body: unknown = {};
+    const contentLength = request.headers['content-length'];
+    if (contentLength !== undefined && contentLength !== '0') {
+      const read = await readJsonBody(request, PAIRING_BODY_LIMIT);
+      if (!read.ok) {
+        writeError(request, response, read.status, 'bad-request', tunnelled);
+        return;
+      }
+      body = read.value;
+    }
+    const parsed = PairCreateRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      writeError(request, response, 400, 'bad-request', tunnelled);
+      return;
+    }
+    if (parsed.data.tunnel === true) {
+      // The tunnel URL is server-generated state; its host policy lives on the tunnel
+      // listener, so this branch never calls resolvePairingBase.
+      const tunnelUrl = options.getTunnelUrl?.();
+      if (tunnelUrl === undefined) {
+        writeErrorDetail(
+          request,
+          response,
+          400,
+          'tunnel-not-ready',
+          'The tunnel is still setting up. Wait a moment and press Refresh.',
+          tunnelled,
+        );
+        return;
+      }
+      const issued = pairing.issue();
+      const result: PairCreateResult = {
+        code: issued.code,
+        url: pairingUrl(tunnelUrl, issued.code),
+        expiresAt: issued.expiresAt,
+      };
+      writeJson(request, response, 201, result, {}, tunnelled);
+      return;
+    }
+    const base = resolvePairingBase(remote, originOf(request, tunnelled), networkInterfaces());
     if (base.url === undefined) {
       writeErrorDetail(
         request,
@@ -631,6 +730,7 @@ export function createHttpServer(options: HttpServerOptions): Server {
         400,
         base.error?.code ?? 'no-public-url',
         base.error?.message ?? 'no address a phone can reach is configured',
+        tunnelled,
       );
       return;
     }
@@ -640,7 +740,7 @@ export function createHttpServer(options: HttpServerOptions): Server {
       url: pairingUrl(base.url, issued.code),
       expiresAt: issued.expiresAt,
     };
-    writeJson(request, response, 201, result);
+    writeJson(request, response, 201, result, {}, tunnelled);
   }
 
   async function handlePairClaim(
@@ -648,7 +748,7 @@ export function createHttpServer(options: HttpServerOptions): Server {
     response: ServerResponse,
   ): Promise<void> {
     const remote = getRemote();
-    const scheme = requestScheme(request, remote);
+    const scheme = requestScheme(request, remote, tunnelled);
     if (!isAllowedOrigin(request.headers.origin, request.headers.host, remote, scheme)) {
       writeError(request, response, 403, 'forbidden');
       return;
@@ -662,25 +762,26 @@ export function createHttpServer(options: HttpServerOptions): Server {
         400,
         'insecure-transport',
         'Pairing over plain HTTP on a network address would send the session cookie in the clear. Turn on "Allow plain HTTP on a network address" in Settings > Remote access, or use an HTTPS address.',
+        tunnelled,
       );
       return;
     }
     if (!claimLimiter.take(remoteAddressKey(request.socket.remoteAddress))) {
-      writeError(request, response, 429, 'rate-limited');
+      writeError(request, response, 429, 'rate-limited', tunnelled);
       return;
     }
     const body = await readJsonBody(request, PAIRING_BODY_LIMIT);
     if (!body.ok) {
-      writeError(request, response, body.status, 'bad-request');
+      writeError(request, response, body.status, 'bad-request', tunnelled);
       return;
     }
     const parsed = PairClaimRequestSchema.safeParse(body.value);
     if (!parsed.success) {
-      writeError(request, response, 400, 'bad-request');
+      writeError(request, response, 400, 'bad-request', tunnelled);
       return;
     }
     if (!pairing.consume(parsed.data.code)) {
-      writeError(request, response, 401, 'invalid-code');
+      writeError(request, response, 401, 'invalid-code', tunnelled);
       return;
     }
     const token = randomBytes(32).toString('hex');
@@ -696,39 +797,53 @@ export function createHttpServer(options: HttpServerOptions): Server {
       session: toView(session, options.sockets.connectedSessionIds()),
       deviceId: options.sessions.ensureDeviceId(),
     };
-    writeJson(request, response, 201, result, {
-      'set-cookie': sessionCookie(token, secure),
-    });
+    writeJson(
+      request,
+      response,
+      201,
+      result,
+      { 'set-cookie': sessionCookie(token, secure) },
+      tunnelled,
+    );
   }
 
   function handleListSessions(request: IncomingMessage, response: ServerResponse): void {
+    if (tunnelled) {
+      // Same boundary as /pair/create: the bearer token never crosses the internet.
+      writeError(request, response, 403, 'forbidden', tunnelled);
+      return;
+    }
     if (!options.verifyToken(extractBearer(request))) {
-      writeError(request, response, 401, 'unauthorized');
+      writeError(request, response, 401, 'unauthorized', tunnelled);
       return;
     }
     const connected = options.sockets.connectedSessionIds();
     const result = RemoteSessionListSchema.parse({
       sessions: options.sessions.list().map((session) => toView(session, connected)),
     });
-    writeJson(request, response, 200, result);
+    writeJson(request, response, 200, result, {}, tunnelled);
   }
 
   async function handleRevokeSessions(
     request: IncomingMessage,
     response: ServerResponse,
   ): Promise<void> {
+    if (tunnelled) {
+      writeError(request, response, 403, 'forbidden', tunnelled);
+      return;
+    }
     if (!options.verifyToken(extractBearer(request))) {
-      writeError(request, response, 401, 'unauthorized');
+      writeError(request, response, 401, 'unauthorized', tunnelled);
       return;
     }
     const body = await readJsonBody(request, PAIRING_BODY_LIMIT);
     if (!body.ok) {
-      writeError(request, response, body.status, 'bad-request');
+      writeError(request, response, body.status, 'bad-request', tunnelled);
       return;
     }
     const parsed = RevokeSessionsRequestSchema.safeParse(body.value);
     if (!parsed.success) {
-      writeError(request, response, 400, 'bad-request');
+      writeError(request, response, 400, 'bad-request', tunnelled);
       return;
     }
     const now = new Date().toISOString();
@@ -744,17 +859,19 @@ export function createHttpServer(options: HttpServerOptions): Server {
     // the user has, so it closes the connection in the same request.
     if (parsed.data.all === true) options.sockets.disconnectAllRemote();
     else if (parsed.data.id !== undefined) options.sockets.disconnectSession(parsed.data.id);
-    writeJson(request, response, 200, { revoked });
+    writeJson(request, response, 200, { revoked }, {}, tunnelled);
   }
 
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const remote = getRemote();
     if (!remote.enabled && !isLoopbackAddress(request.socket.remoteAddress)) {
-      writeError(request, response, 403, 'forbidden');
+      writeError(request, response, 403, 'forbidden', tunnelled);
       return;
     }
-    if (!isAllowedHost(request.headers.host, remote)) {
-      writeError(request, response, 403, 'forbidden');
+    // The tunnel hostname is read per request and only accepted on the tunnel listener,
+    // where a tunnelled request carries the visitor's own Host header.
+    if (!isAllowedHost(request.headers.host, remote, tunnelHostname())) {
+      writeError(request, response, 403, 'forbidden', tunnelled);
       return;
     }
     const url = new URL(request.url ?? '/', 'http://127.0.0.1');
@@ -765,7 +882,7 @@ export function createHttpServer(options: HttpServerOptions): Server {
       (url.pathname === '/pair/create' || url.pathname.startsWith('/remote/sessions'))
     ) {
       response.writeHead(204, {
-        ...securityHeaders(buildContentSecurityPolicy(originOf(request))),
+        ...securityHeaders(buildContentSecurityPolicy(originOf(request, tunnelled))),
         ...corsHeaders(request),
       });
       response.end();
@@ -783,7 +900,7 @@ export function createHttpServer(options: HttpServerOptions): Server {
         pid: process.pid,
         uptimeMs: Date.now() - options.startedAt,
       };
-      writeJson(request, response, 200, body);
+      writeJson(request, response, 200, body, {}, tunnelled);
       return;
     }
     if (method === 'POST' && url.pathname === '/pair/create') {
@@ -804,37 +921,37 @@ export function createHttpServer(options: HttpServerOptions): Server {
     }
 
     if (method !== 'GET' && method !== 'HEAD') {
-      writeError(request, response, 404, 'not-found');
+      writeError(request, response, 404, 'not-found', tunnelled);
       return;
     }
     if (webRoot === undefined) {
-      writeError(request, response, 404, 'not-found');
+      writeError(request, response, 404, 'not-found', tunnelled);
       return;
     }
     let file: StaticFile | undefined;
     try {
       file = staticFile(webRoot, url.pathname);
     } catch {
-      writeError(request, response, 400, 'bad-request');
+      writeError(request, response, 400, 'bad-request', tunnelled);
       return;
     }
     if (file !== undefined) {
       const isHtml = file.contentType.startsWith('text/html');
-      if (isHtml) serveIndex(request, response, webRoot);
-      else serveFile(request, response, file, 'public, max-age=3600');
+      if (isHtml) serveIndex(request, response, webRoot, {}, tunnelled);
+      else serveFile(request, response, file, 'public, max-age=3600', {}, tunnelled);
       return;
     }
     // SPA fallback: extensionless paths are client routes, so they get the shell.
     if (!hasExtension(url.pathname)) {
-      serveIndex(request, response, webRoot);
+      serveIndex(request, response, webRoot, {}, tunnelled);
       return;
     }
-    writeError(request, response, 404, 'not-found');
+    writeError(request, response, 404, 'not-found', tunnelled);
   }
 
   return createServer((request, response) => {
     handle(request, response).catch(() => {
-      if (!response.headersSent) writeError(request, response, 500, 'internal');
+      if (!response.headersSent) writeError(request, response, 500, 'internal', tunnelled);
       else response.destroy();
     });
   });

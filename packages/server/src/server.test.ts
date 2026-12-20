@@ -1,6 +1,8 @@
 import { readFileSync, statSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { join } from 'node:path';
 import type { AdapterDeps, AdapterSession, ServerEvent } from '@tuffcode/contracts';
+import { DEFAULT_REMOTE_SETTINGS } from '@tuffcode/contracts';
 import { serverJsonPath } from '@tuffcode/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { closeDb, migrate, openDb } from './db/index.js';
@@ -11,6 +13,22 @@ import type { SecretPort } from './secrets/bridge.js';
 import { createTempEnv, type TempEnv } from './test-support.js';
 
 const ISO = '2026-11-24T10:00:00.000Z';
+
+/** A loopback port the remote listener can bind without racing another suite. */
+async function freePort(): Promise<number> {
+  const server = createServer();
+  const listening = Promise.withResolvers<void>();
+  server.once('error', listening.reject);
+  server.listen(0, '127.0.0.1', () => listening.resolve());
+  await listening.promise;
+  const address = server.address();
+  const port = typeof address === 'object' && address !== null ? address.port : 0;
+  const closed = Promise.withResolvers<void>();
+  server.close(() => closed.resolve());
+  await closed.promise;
+  if (port === 0) throw new Error('the probe listener reported no port');
+  return port;
+}
 
 interface FakePort extends SecretPort {
   sent: unknown[];
@@ -336,6 +354,171 @@ describe('server bootstrap', () => {
       turnId: 'turn_a',
       reason: 'error',
     });
+  });
+
+  it('answers remote.tunnel with the tunnel state and never issues a code before it is ready', async () => {
+    env = createTempEnv();
+    running = await startServer({
+      dbFile: join(env.root, 'server.db'),
+      writeServerJson: false,
+      tunnelClientFactory: async () => {
+        throw new Error('no tunnel is expected while remote access is off');
+      },
+    });
+
+    const status = await dispatch(running.handlers, {
+      id: 'tunnel-off',
+      method: 'remote.tunnel',
+      params: {},
+    });
+    expect(status.ok).toBe(true);
+    expect(status.ok && status.result).toEqual({ state: 'off' });
+
+    // /pair/create with tunnel: true before any tunnel exists says so.
+    const create = await fetch(`http://127.0.0.1:${running.port}/pair/create`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${running.token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ tunnel: true }),
+    });
+    expect(create.status).toBe(400);
+    expect(await create.json()).toMatchObject({ error: 'remote-disabled' });
+  });
+
+  it('starts the tunnel from a saved consent and stops it when remote access turns off', async () => {
+    env = createTempEnv();
+    const connections: Array<{ closed: Promise<void>; close(): Promise<void> }> = [];
+    const connectedRoutes: string[] = [];
+    let connectCount = 0;
+    const port = await freePort();
+    running = await startServer({
+      dbFile: join(env.root, 'server.db'),
+      writeServerJson: false,
+      remoteOverrides: { enabled: true, bindHost: '127.0.0.1', port },
+      tunnelClientFactory: async () => ({
+        ensure: async () => ({ hostname: 'a1b2c3d4.opentunnel.xyz' }),
+        connect: async (input) => {
+          connectCount += 1;
+          connectedRoutes.push(...Object.keys(input.routes));
+          let settle: (() => void) | undefined;
+          const closed = new Promise<void>((resolve) => {
+            settle = resolve;
+          });
+          const connection = {
+            closed,
+            close: async () => {
+              settle?.();
+            },
+          };
+          connections.push(connection);
+          return {
+            tunnel: { hostname: 'a1b2c3d4.opentunnel.xyz' },
+            closed,
+            close: connection.close,
+          };
+        },
+        dispose: async () => undefined,
+      }),
+    });
+
+    const response = await dispatch(running.handlers, {
+      id: 'consent',
+      method: 'settings.set',
+      params: { patch: { remote: { ...running.remote, tunnelConsent: true } } },
+    });
+    expect(response.ok).toBe(true);
+    const server = running;
+
+    // The subscriber starts the tunnel; the status settles on ready with the URL.
+    await vi.waitFor(async () => {
+      const status = await dispatch(server.handlers, {
+        id: 'tunnel-ready',
+        method: 'remote.tunnel',
+        params: {},
+      });
+      expect(status.ok && (status.result as { state?: string }).state).toBe('ready');
+    });
+    const ready = await dispatch(running.handlers, {
+      id: 'tunnel-ready-2',
+      method: 'remote.tunnel',
+      params: {},
+    });
+    const readyResult = ready.ok ? (ready.result as { url?: string }) : undefined;
+    // The server generated the route label, 8 lowercase hex characters, and the URL
+    // names the relay hostname the fake client reported.
+    expect(readyResult?.url ?? '').toMatch(/^https:\/\/[0-9a-f]{8}\.a1b2c3d4\.opentunnel\.xyz$/);
+    expect(connectedRoutes).toHaveLength(1);
+    expect(connectedRoutes[0]).toMatch(/^[0-9a-f]{8}$/);
+    expect(connectCount).toBe(1);
+
+    // A reconfigure echo while running does not reconnect.
+    await dispatch(running.handlers, {
+      id: 'echo',
+      method: 'settings.set',
+      params: { patch: { remote: { ...running.remote } } },
+    });
+    expect(connectCount).toBe(1);
+
+    // Turning remote access off stops the tunnel and reports off.
+    const disable = await dispatch(running.handlers, {
+      id: 'disable',
+      method: 'settings.set',
+      params: { patch: { remote: { ...running.remote, enabled: false } } },
+    });
+    expect(disable.ok).toBe(true);
+    await vi.waitFor(async () => {
+      const after = await dispatch(server.handlers, {
+        id: 'tunnel-off',
+        method: 'remote.tunnel',
+        params: {},
+      });
+      expect(after.ok && after.result).toEqual({ state: 'off' });
+    });
+  });
+
+  it('starts the tunnel on boot when a consent is persisted', async () => {
+    env = createTempEnv();
+    const dbFile = join(env.root, 'server.db');
+    const seed = openDb(dbFile);
+    migrate(seed);
+    const repos = createRepos(seed);
+    repos.settings.patch({
+      remote: { ...DEFAULT_REMOTE_SETTINGS, enabled: true, tunnelConsent: true },
+    });
+    closeDb(seed);
+
+    let connected = false;
+    running = await startServer({
+      dbFile,
+      writeServerJson: false,
+      remoteOverrides: { enabled: true, bindHost: '127.0.0.1', port: await freePort() },
+      tunnelClientFactory: async () => ({
+        ensure: async () => ({ hostname: 'boot.opentunnel.xyz' }),
+        connect: async () => {
+          connected = true;
+          const closed = Promise.withResolvers<void>();
+          return {
+            tunnel: { hostname: 'boot.opentunnel.xyz' },
+            closed: closed.promise,
+            close: async () => {
+              closed.resolve();
+            },
+          };
+        },
+        dispose: async () => undefined,
+      }),
+    });
+
+    await vi.waitFor(() => expect(connected).toBe(true));
+    const status = await dispatch(running.handlers, {
+      id: 'boot-tunnel',
+      method: 'remote.tunnel',
+      params: {},
+    });
+    const bootResult = status.ok ? (status.result as { url?: string }) : undefined;
+    expect(bootResult?.url ?? '').toMatch(/^https:\/\/[0-9a-f]{8}\.boot\.opentunnel\.xyz$/);
   });
 });
 

@@ -4,6 +4,7 @@ import type {
   PairCreateResult,
   RemoteSessionView,
   RemoteSettings,
+  RemoteTunnelStatus,
 } from '@tuffcode/contracts';
 import { Button, Input } from '@tuffcode/ui';
 import { useEffect, useState } from 'react';
@@ -16,9 +17,11 @@ import { useAppStore } from '../../store/app-store';
 import { PairingCard } from './pairing-card';
 import {
   livePairing,
+  oneClickPairingSettings,
   pairingBudgetAfterCreate,
   pairingCreateWaitMs,
   pairingErrorMessage,
+  pairingListenLine,
   RemoteRequestError,
   type PairingBudget,
 } from './pairing-view';
@@ -70,6 +73,9 @@ export function RemoteSection() {
   const [candidatesLoaded, setCandidatesLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [tunnel, setTunnel] = useState<RemoteTunnelStatus | null>(null);
+  const [confirmingTunnel, setConfirmingTunnel] = useState(false);
+  const [pairingMode, setPairingMode] = useState<'tunnel' | 'lan' | null>(null);
   const remote = controller.draft?.remote;
   const token = bootstrap?.token;
 
@@ -155,18 +161,124 @@ export function RemoteSection() {
     };
   }, [rpc]);
 
-  async function createPairing(): Promise<void> {
+  // The tunnel state drives the setup line and the error text, so it is read on section
+  // open and polled while the relay is connecting.
+  useEffect(() => {
+    let active = true;
+    void rpc
+      .request('remote.tunnel', {})
+      .then((status) => {
+        if (active) setTunnel(status);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [rpc]);
+
+  const tunnelConnecting = tunnel?.state === 'connecting';
+  useEffect(() => {
+    if (!tunnelConnecting) return;
+    let active = true;
+    const timer = setInterval(() => {
+      void rpc
+        .request('remote.tunnel', {})
+        .then((status) => {
+          if (active) setTunnel(status);
+        })
+        .catch(() => undefined);
+    }, 1_000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [tunnelConnecting, rpc]);
+
+  async function createPairing(body?: { tunnel: boolean }): Promise<void> {
     setBusy(true);
     setActionError(null);
     try {
-      const created = await api<PairCreateResult>('/pair/create', { method: 'POST' });
+      const created = await api<PairCreateResult>('/pair/create', {
+        method: 'POST',
+        // An absent body keeps today's LAN pairing path on the server.
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
       const issuedAt = Date.now();
       // Replace the previous code outright; a stale QR must never sit beside a new one.
       setNow(issuedAt);
       setPairing(created);
+      setPairingMode(body?.tunnel === true ? 'tunnel' : 'lan');
       setBudget((previous) => pairingBudgetAfterCreate(previous, issuedAt));
     } catch (error) {
       setActionError(pairingErrorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /**
+   * Reads the tunnel state once, then on a one second cadence while the relay is
+   * connecting, the poll-until-ready shape of the LAN card's refresh wait. Returns the
+   * settled status, or null when a read failed.
+   */
+  async function waitForTunnel(): Promise<RemoteTunnelStatus | null> {
+    for (;;) {
+      try {
+        const status = await rpc.request('remote.tunnel', {});
+        setTunnel(status);
+        if (status.state !== 'connecting') return status;
+      } catch {
+        return null;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+    }
+  }
+
+  async function startPairing(): Promise<void> {
+    if (remote === undefined || busy) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      const next = oneClickPairingSettings(remote);
+      // Update the draft before saving: shouldReseedDraft will not re-seed a draft that
+      // differs from the saved settings, so the Save bar would stay dirty otherwise.
+      controller.update({ remote: next });
+      await controller.save({ remote: next });
+      await createPairing();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** The tunnel click. The consent gate shows the panel before the first exposure. */
+  async function startTunnelPairing(): Promise<void> {
+    if (remote === undefined || busy || token === undefined) return;
+    if (remote.tunnelConsent !== true) {
+      setConfirmingTunnel(true);
+      return;
+    }
+    await runTunnelPairing();
+  }
+
+  /** Accepting the consent continues in the same gesture: save, poll, then pair. */
+  async function acceptTunnelConsent(): Promise<void> {
+    if (remote === undefined || busy) return;
+    await runTunnelPairing();
+  }
+
+  async function runTunnelPairing(): Promise<void> {
+    if (remote === undefined || busy) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      const next = { ...remote, enabled: true, tunnelConsent: true };
+      controller.update({ remote: next });
+      await controller.save({ remote: next });
+      setConfirmingTunnel(false);
+      // The save starts the tunnel on the server; the pairing waits for the URL.
+      const status = await waitForTunnel();
+      if (status === null || status.state !== 'ready') return;
+      await createPairing({ tunnel: true });
     } finally {
       setBusy(false);
     }
@@ -351,21 +463,95 @@ export function RemoteSection() {
           <div>
             <h3 className="text-sm font-semibold text-foreground">Pair a device</h3>
             <p className="text-xs leading-5 text-muted-foreground">
-              The code expires in five minutes and works once. The phone keeps a session cookie, never
-              the desktop token.
+              Connect a phone, tablet, or another computer from anywhere through an end to end
+              encrypted tunnel. The code expires in five minutes and works once; the phone keeps a
+              session cookie, never the desktop token.
             </p>
           </div>
-          {live === null ? (
+          {pairingMode === 'tunnel' && live !== null ? null : (
             <Button
               type="button"
               size="sm"
               variant="primary"
               disabled={busy || token === undefined || refreshWaitMs > 0}
-              onClick={() => void createPairing()}
+              onClick={() => void startTunnelPairing()}
             >
-              Create pairing link
+              Pair device
             </Button>
-          ) : null}
+          )}
+        </div>
+        {confirmingTunnel ? (
+          <div
+            data-testid="tunnel-consent"
+            className="flex flex-col gap-2 rounded-sm bg-warning-surface px-3 py-2 text-xs leading-5 text-warning-foreground"
+          >
+            <p>
+              This will expose your Tuffcode server to the internet through the opentunnel.xyz
+              relay. Traffic is end to end encrypted, and access requires a pairing code. To pair
+              on your local network instead, use Pair on this network below.
+            </p>
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="primary"
+                disabled={busy || token === undefined}
+                onClick={() => void acceptTunnelConsent()}
+              >
+                Expose to the internet
+              </Button>
+              <Button type="button" size="sm" variant="ghost" onClick={() => setConfirmingTunnel(false)}>
+                Cancel
+              </Button>
+            </div>
+          </div>
+        ) : null}
+        {tunnel?.state === 'connecting' ? (
+          <p data-testid="tunnel-setup" className="text-xs leading-5 text-muted-foreground">
+            Setting up remote access, this can take a minute.
+          </p>
+        ) : null}
+        {tunnel?.state === 'error' && tunnel.error === undefined ? (
+          <p data-testid="tunnel-error" className="text-xs leading-5 text-error">
+            Setting up the tunnel failed. Press Pair device to try again.
+          </p>
+        ) : null}
+        {tunnel?.state === 'error' && tunnel.error !== undefined ? (
+          <p data-testid="tunnel-error" className="text-xs leading-5 text-error">
+            {tunnel.error}
+          </p>
+        ) : null}
+        {pairingMode === 'tunnel' && live !== null ? (
+          <PairingCard
+            pairing={live}
+            now={now}
+            busy={busy}
+            refreshWaitMs={refreshWaitMs}
+            onRefresh={() => void createPairing({ tunnel: true })}
+          />
+        ) : null}
+      </div>
+
+      <div className="flex flex-col gap-3 rounded-lg border border-border p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold text-foreground">Pair on this network</h3>
+            <p className="text-xs leading-5 text-muted-foreground">
+              Pair a device that is on the same network as this machine, using the configured
+              address instead of the relay.
+            </p>
+          </div>
+          {pairingMode === 'lan' && live !== null ? null : (
+            <Button
+              type="button"
+              size="sm"
+              variant="primary"
+              disabled={busy || token === undefined || refreshWaitMs > 0}
+              onClick={() => void startPairing()}
+            >
+              Pair on this network
+            </Button>
+          )}
         </div>
         {token === undefined ? (
           <p className="text-xs leading-5 text-muted-foreground">
@@ -384,7 +570,15 @@ export function RemoteSection() {
             )}
           </p>
         )}
-        {live === null ? null : (
+        {pairingListenLine(remote) === null ? null : (
+          <p
+            data-testid="remote-listen-line"
+            className="text-xs leading-5 text-muted-foreground"
+          >
+            {pairingListenLine(remote)}
+          </p>
+        )}
+        {pairingMode === 'lan' && live !== null ? (
           <PairingCard
             pairing={live}
             now={now}
@@ -392,7 +586,7 @@ export function RemoteSection() {
             refreshWaitMs={refreshWaitMs}
             onRefresh={() => void createPairing()}
           />
-        )}
+        ) : null}
         {actionError === null ? null : (
           <p role="alert" className="text-xs leading-5 text-error">
             {actionError}

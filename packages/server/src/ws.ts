@@ -44,6 +44,14 @@ export interface WebSocketDeps {
    */
   allowSessionAuth: boolean;
   /**
+   * True only on the dedicated tunnel target listener. A verified bearer token is
+   * refused there: the bearer token never crosses the internet, and the tunnel serves
+   * paired sessions only.
+   */
+  tunnelled?: boolean;
+  /** The tunnel hostname, read per request and accepted beside loopback hosts. */
+  getTunnelHostname?: () => string | undefined;
+  /**
    * Bounded recent `server.warning` events, replayed to each new socket. A bind failure
    * at boot happens before any renderer connects, so live delivery alone would lose it.
    */
@@ -219,12 +227,21 @@ export function attachWebSocket(server: Server, deps: WebSocketDeps): AttachedWe
       return;
     }
     const remote = deps.getRemote();
-    if (!isAllowedHost(request.headers.host, remote)) {
+    const tunnelled = deps.tunnelled === true;
+    // The tunnel hostname is read per request and only passed on the tunnel listener,
+    // where a tunnelled request carries the visitor's own Host header.
+    if (!isAllowedHost(request.headers.host, remote, tunnelled ? deps.getTunnelHostname?.() : undefined)) {
       rejectUpgrade(socket, 403, 'Forbidden');
       return;
     }
     const token = extractToken(request);
     const fileToken = deps.verifyToken(token);
+    if (fileToken && tunnelled) {
+      // The bearer token never crosses the internet: even a stolen loopback Host gains
+      // nothing, because the desktop principal is refused on the tunnel outright.
+      rejectUpgrade(socket, 403, 'Forbidden');
+      return;
+    }
     // A browser always sends Origin here; refusing a foreign one blocks cross-site
     // WebSocket hijacking when the session cookie is attached automatically. The
     // desktop renderer is a file:// origin and authenticates with the file token,
@@ -234,7 +251,7 @@ export function attachWebSocket(server: Server, deps: WebSocketDeps): AttachedWe
       origin === undefined || origin === 'null' || origin.startsWith('file://');
     if (
       !(fileToken && desktopOrigin) &&
-      !isAllowedOrigin(origin, request.headers.host, remote, requestScheme(request, remote))
+      !isAllowedOrigin(origin, request.headers.host, remote, requestScheme(request, remote, tunnelled))
     ) {
       rejectUpgrade(socket, 403, 'Forbidden');
       return;

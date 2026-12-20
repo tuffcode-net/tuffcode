@@ -51,7 +51,11 @@ import {
 } from './entities.js';
 import { ServerEventSchema, ThreadEventRowSchema, type ServerEvent } from './events.js';
 import { PeerSchema } from './peers.js';
-import { BindCandidateListSchema, PairingCodeSchema } from './remote.js';
+import {
+  BindCandidateListSchema,
+  PairingCodeSchema,
+  RemoteTunnelStatusSchema,
+} from './remote.js';
 import {
   SearchProviderIdSchema,
   SearchStatusSchema,
@@ -741,6 +745,10 @@ export const methods = {
   'remote.interfaces': {
     params: EmptyObjectSchema,
     result: BindCandidateListSchema,
+  },
+  'remote.tunnel': {
+    params: EmptyObjectSchema,
+    result: RemoteTunnelStatusSchema,
   },
   'search.status': {
     params: EmptyObjectSchema,

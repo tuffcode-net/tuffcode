@@ -1,4 +1,5 @@
 import { writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import {
@@ -10,6 +11,9 @@ import {
 import { tokenPath } from '@tuffcode/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocket, type RawData } from 'ws';
+import { attachWebSocket, type AttachedWebSocket } from './ws.js';
+import { createSessionAuth } from './auth.js';
+import { createRemoteSockets } from './remote-sockets.js';
 import { startServer, type RunningServer } from './server.js';
 import { createTempEnv, type TempEnv } from './test-support.js';
 
@@ -820,5 +824,72 @@ describe('websocket transport', () => {
     });
     const event = await frame;
     expect(event.payload).toEqual({ message: 'heads up' });
+  });
+
+  it('accepts a paired phone on a tunnelled listener and refuses a bearer token there', async () => {
+    const server = await boot(true);
+    const cookie = await pairDevice(server);
+    const TUNNEL_HOSTNAME = 'r1.a1b2c3d4.opentunnel.xyz';
+    const tunnelOrigin = `https://${TUNNEL_HOSTNAME}`;
+
+    // The dedicated tunnel target listener, the shape the server's tunnel wiring opens.
+    const surface = createServer((_request, response) => {
+      response.writeHead(404);
+      response.end();
+    });
+    const attached: AttachedWebSocket = attachWebSocket(surface, {
+      handlers: server.handlers,
+      bus: server.bus,
+      verifyToken: (candidate) => candidate === server.token,
+      verifySession: createSessionAuth(server.repos.remoteSessions).verify,
+      getRemote: () => server.remote,
+      getSettings: () => server.repos.settings.get(),
+      sockets: createRemoteSockets(),
+      allowSessionAuth: true,
+      tunnelled: true,
+      getTunnelHostname: () => TUNNEL_HOSTNAME,
+      getRecentWarnings: () => [],
+    });
+    const listening = Promise.withResolvers<void>();
+    surface.listen(0, '127.0.0.1', () => listening.resolve());
+    await listening.promise;
+    const address = surface.address();
+    const tunnelPort =
+      address !== null && typeof address !== 'string' ? address.port : 0;
+
+    try {
+      // A bearer token upgrade on the tunnel listener is refused outright: the token
+      // never crosses the internet, even with a spoofable loopback Host.
+      const bearer = await rawUpgradeStatus(tunnelPort, {
+        Host: `127.0.0.1:${tunnelPort}`,
+        Origin: 'null',
+        'Sec-WebSocket-Protocol': `tuffcode.bearer.${server.token}`,
+      });
+      expect(bearer).toBe(403);
+
+      // A phone upgrade with the tunnel Host and Origin plus its session cookie
+      // connects, authenticated by the cookie alone.
+      const socket = await openSocketWithHeaders(`ws://127.0.0.1:${tunnelPort}/ws`, {
+        host: TUNNEL_HOSTNAME,
+        origin: tunnelOrigin,
+        cookie: `${REMOTE_SESSION_COOKIE}=${cookie}`,
+      });
+      sockets.push(socket);
+      const health = await rpc(socket, 'tunnel-health', 'app.health', {});
+      expect(health.ok).toBe(true);
+      // The paired-phone allowlist applies on the tunnel exactly as on the LAN.
+      const denied = await rpc(socket, 'tunnel-deny', 'settings.set', {
+        patch: { theme: 'light' },
+      });
+      expect(errorCode(denied)).toBe('permission-denied');
+      const allowed = await rpc(socket, 'tunnel-list', 'threads.list', {});
+      expect(allowed.ok).toBe(true);
+    } finally {
+      await attached.close();
+      surface.closeAllConnections();
+      await new Promise<void>((resolve) => {
+        surface.close(() => resolve());
+      });
+    }
   });
 });
