@@ -76,7 +76,7 @@ export const TOOL_SCHEMAS: readonly ToolSchema[] = [
   {
     name: 'read',
     description:
-      'Read a UTF-8 text file and return numbered lines. Required before editing. Use offset and limit to page through large files.',
+      'Read a UTF-8 text file, or extract text from a PDF, and return numbered lines. Required before editing. Use offset and limit to page through large files.',
     parameters: {
       type: 'object',
       properties: {

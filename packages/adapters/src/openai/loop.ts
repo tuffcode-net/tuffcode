@@ -191,6 +191,8 @@ interface ChunkDelta {
   finishReason: string | null;
   inputTokens: number | undefined;
   outputTokens: number | undefined;
+  cachedInputTokens: number | undefined;
+  reasoningOutputTokens: number | undefined;
 }
 
 function parseChunk(value: unknown): ChunkDelta | null {
@@ -198,12 +200,28 @@ function parseChunk(value: unknown): ChunkDelta | null {
   const record = value as Record<string, unknown>;
   let inputTokens: number | undefined;
   let outputTokens: number | undefined;
+  let cachedInputTokens: number | undefined;
+  let reasoningOutputTokens: number | undefined;
   const usage = record.usage;
   if (typeof usage === 'object' && usage !== null) {
     const usageRecord = usage as Record<string, unknown>;
     if (typeof usageRecord.prompt_tokens === 'number') inputTokens = usageRecord.prompt_tokens;
     if (typeof usageRecord.completion_tokens === 'number') {
       outputTokens = usageRecord.completion_tokens;
+    }
+    // The provider reports the cache and reasoning figures the plain counts fold
+    // into; dropping them would persist a thread whose cache hits never show.
+    const promptDetails = usageRecord.prompt_tokens_details;
+    if (typeof promptDetails === 'object' && promptDetails !== null) {
+      const details = promptDetails as Record<string, unknown>;
+      if (typeof details.cached_tokens === 'number') cachedInputTokens = details.cached_tokens;
+    }
+    const completionDetails = usageRecord.completion_tokens_details;
+    if (typeof completionDetails === 'object' && completionDetails !== null) {
+      const details = completionDetails as Record<string, unknown>;
+      if (typeof details.reasoning_tokens === 'number') {
+        reasoningOutputTokens = details.reasoning_tokens;
+      }
     }
   }
   const choices = record.choices;
@@ -215,6 +233,8 @@ function parseChunk(value: unknown): ChunkDelta | null {
       finishReason: null,
       inputTokens,
       outputTokens,
+      cachedInputTokens,
+      reasoningOutputTokens,
     };
   }
   const choice = choices[0];
@@ -224,7 +244,16 @@ function parseChunk(value: unknown): ChunkDelta | null {
     typeof choiceRecord.finish_reason === 'string' ? choiceRecord.finish_reason : null;
   const delta = choiceRecord.delta;
   if (typeof delta !== 'object' || delta === null) {
-    return { content: '', reasoning: '', toolCalls: [], finishReason, inputTokens, outputTokens };
+    return {
+      content: '',
+      reasoning: '',
+      toolCalls: [],
+      finishReason,
+      inputTokens,
+      outputTokens,
+      cachedInputTokens,
+      reasoningOutputTokens,
+    };
   }
   const deltaRecord = delta as Record<string, unknown>;
   const content = typeof deltaRecord.content === 'string' ? deltaRecord.content : '';
@@ -235,7 +264,16 @@ function parseChunk(value: unknown): ChunkDelta | null {
         ? deltaRecord.reasoning
         : '';
   const toolCalls = Array.isArray(deltaRecord.tool_calls) ? deltaRecord.tool_calls : [];
-  return { content, reasoning, toolCalls, finishReason, inputTokens, outputTokens };
+  return {
+    content,
+    reasoning,
+    toolCalls,
+    finishReason,
+    inputTokens,
+    outputTokens,
+    cachedInputTokens,
+    reasoningOutputTokens,
+  };
 }
 
 interface CallPlan {
@@ -363,6 +401,8 @@ export async function* runTurn(options: RunTurnOptions): AsyncIterable<AdapterEv
       let finishReason: string | null = null;
       let inputTokens: number | undefined;
       let outputTokens: number | undefined;
+      let cachedInputTokens: number | undefined;
+      let reasoningOutputTokens: number | undefined;
 
       let streamAttempt = 1;
 
@@ -403,6 +443,8 @@ export async function* runTurn(options: RunTurnOptions): AsyncIterable<AdapterEv
         finishReason = null;
         inputTokens = undefined;
         outputTokens = undefined;
+        cachedInputTokens = undefined;
+        reasoningOutputTokens = undefined;
 
         try {
           for await (const raw of streamSse(stream, { signal, logger: deps.logger })) {
@@ -411,6 +453,12 @@ export async function* runTurn(options: RunTurnOptions): AsyncIterable<AdapterEv
             if (chunk === null) continue;
             if (chunk.inputTokens !== undefined) inputTokens = chunk.inputTokens;
             if (chunk.outputTokens !== undefined) outputTokens = chunk.outputTokens;
+            if (chunk.cachedInputTokens !== undefined) {
+              cachedInputTokens = chunk.cachedInputTokens;
+            }
+            if (chunk.reasoningOutputTokens !== undefined) {
+              reasoningOutputTokens = chunk.reasoningOutputTokens;
+            }
             if (chunk.content.length > 0) {
               textParts.push(chunk.content);
               yield { type: 'text.delta', turnId, text: chunk.content };
@@ -474,6 +522,8 @@ export async function* runTurn(options: RunTurnOptions): AsyncIterable<AdapterEv
           turnId,
           ...(inputTokens !== undefined ? { inputTokens } : {}),
           ...(outputTokens !== undefined ? { outputTokens } : {}),
+          ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
+          ...(reasoningOutputTokens !== undefined ? { reasoningOutputTokens } : {}),
         };
       }
       if (finishReason !== null) {

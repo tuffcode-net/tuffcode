@@ -289,6 +289,84 @@ describe('runTurn', () => {
     expect(client.requests[0]?.max_tokens).toBe(256);
   });
 
+  it('maps the cache figures the provider reports into the usage event', async () => {
+    const client = new FakeClient([
+      streamOf([
+        {
+          event: 'message_start',
+          data: {
+            type: 'message_start',
+            message: {
+              id: 'msg_cache',
+              model: 'claude-test',
+              usage: {
+                input_tokens: 600,
+                output_tokens: 1,
+                cache_read_input_tokens: 400,
+                cache_creation_input_tokens: 100,
+              },
+            },
+          },
+        },
+        {
+          event: 'content_block_delta',
+          data: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'hi' } },
+        },
+        {
+          event: 'message_delta',
+          data: {
+            type: 'message_delta',
+            delta: { stop_reason: 'end_turn' },
+            usage: { output_tokens: 5 },
+          },
+        },
+        { event: 'message_stop', data: { type: 'message_stop' } },
+      ]),
+    ]);
+    const events = await collect(
+      runTurn({
+        ctx: context(),
+        client,
+        messages: [{ role: 'user', content: 'go' }],
+        state: createToolSessionState(),
+        deps,
+        signal: new AbortController().signal,
+        maxTokens: 256,
+        requestApproval: async () => 'allow',
+      }),
+    );
+    expect(events).toContainEqual({
+      type: 'usage',
+      turnId: 'turn_1',
+      inputTokens: 600,
+      outputTokens: 5,
+      cachedInputTokens: 400,
+      cacheWriteInputTokens: 100,
+    });
+  });
+
+  it('omits the cache figures when the provider sends none', async () => {
+    const client = new FakeClient([streamOf(fixture('text-stream'), 7)]);
+    const events = await collect(
+      runTurn({
+        ctx: context(),
+        client,
+        messages: [{ role: 'user', content: 'go' }],
+        state: createToolSessionState(),
+        deps,
+        signal: new AbortController().signal,
+        maxTokens: 256,
+        requestApproval: async () => 'allow',
+      }),
+    );
+    expect(events).toContainEqual({
+      type: 'usage',
+      turnId: 'turn_1',
+      inputTokens: 12,
+      outputTokens: 5,
+    });
+  });
+
   it('assembles a split tool_use block, runs the tool, and sends the result back', async () => {
     const client = new FakeClient([
       streamOf(fixture('tool-use-stream'), 11),

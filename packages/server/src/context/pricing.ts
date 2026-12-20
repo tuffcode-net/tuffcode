@@ -90,3 +90,25 @@ export function cacheSavings(index: MetaIndex, modelId: string, usage: UsageCoun
   const savedPerToken = Math.max(0, price.input - price.cacheRead);
   return { usd: (cached * savedPerToken) / PER_MILLION, source: 'estimated' };
 }
+
+export interface CacheRates {
+  /** Cached input share of all input. Null when there is no cache data. */
+  hitRate: number | null;
+  /** Cache-write share of all input. Null when there is no cache data. */
+  writeRate: number | null;
+}
+
+/**
+ * Cache hit and write rates for one turn or a thread total. `excludesCache` follows the
+ * same input semantics `estimateCost` documents above: Anthropic reports input already
+ * excluding cache reads, the inclusive shape subtracts them. A zero denominator means no
+ * cache data at all, which is null, never a zero rate.
+ */
+export function cacheRates(usage: UsageCounts, excludesCache: boolean): CacheRates {
+  const cached = usage.cachedInputTokens ?? 0;
+  const cacheWrite = usage.cacheWriteInputTokens ?? 0;
+  const uncached = excludesCache ? usage.inputTokens : Math.max(0, usage.inputTokens - cached);
+  const denominator = uncached + cached + cacheWrite;
+  if (denominator === 0) return { hitRate: null, writeRate: null };
+  return { hitRate: cached / denominator, writeRate: cacheWrite / denominator };
+}

@@ -23,6 +23,23 @@ import { ContextPanel } from './ContextPanel';
 /** One hue per prompt segment, cycling through the status palette. */
 const SEGMENT_TONES = ['bg-info', 'bg-warning', 'bg-success', 'bg-primary', 'bg-error', 'bg-muted-foreground'] as const;
 
+/** `62%` for a known rate, `-%` when the cache data is missing. */
+function formatRate(rate: number | null): string {
+  return rate === null ? '-%' : formatPercent(rate);
+}
+
+/**
+ * The provenance of the thread total's cost, from the per-turn sources the server
+ * reports. A null total cost is unknown; mixed reported and estimated rows say so.
+ */
+function totalCostSourceLabel(spend: NonNullable<RpcResult<'usage.get'>>): string {
+  if (spend.total.costUsd === null) return 'unknown';
+  const sources = new Set(
+    spend.turns.filter((turn) => turn.costUsd !== null).map((turn) => turn.costSource),
+  );
+  return sources.size === 1 ? (sources.values().next().value ?? 'unknown') : 'mixed';
+}
+
 /** State the panel lends the compact click; exported so a node test can drive it. */
 export interface CompactSessionHooks {
   start(): void;
@@ -258,7 +275,7 @@ export function ActivityContext({ threadId, showPrompt }: { threadId: string; sh
 
       {spend === null ? null : (
         <section
-          aria-label="Spend"
+          aria-label="Usage"
           data-testid="activity-spend"
           data-warning={warnings.thread || warnings.day ? 'true' : undefined}
           className={cn(
@@ -270,7 +287,7 @@ export function ActivityContext({ threadId, showPrompt }: { threadId: string; sh
         >
           <div className="flex items-baseline justify-between gap-2">
             <h3 className="text-2xs font-medium tracking-wide text-muted-foreground uppercase">
-              Spend
+              Usage
             </h3>
             <span className="text-2xs tabular-nums text-muted-foreground">
               {formatTokenCount(
@@ -281,8 +298,36 @@ export function ActivityContext({ threadId, showPrompt }: { threadId: string; sh
               tok
             </span>
           </div>
+          <ul className="flex flex-col">
+            {(
+              [
+                ['Input', spend.total.inputTokens],
+                ['Output', spend.total.outputTokens],
+                ['Reasoning', spend.total.reasoningOutputTokens],
+                ['Cache read', spend.total.cachedInputTokens],
+                ['Cache write', spend.total.cacheWriteInputTokens],
+              ] as const
+            ).map(([label, tokens]) => (
+              <li key={label} className="flex h-5 items-center justify-between text-2xs">
+                <span className="text-muted-foreground">{label}</span>
+                <span className="tabular-nums text-foreground">{formatTokenCount(tokens)}</span>
+              </li>
+            ))}
+            <li className="flex h-5 items-center justify-between text-2xs">
+              <span className="text-muted-foreground">Cache</span>
+              <span className="tabular-nums text-foreground">
+                hit {formatRate(spend.total.cacheHitRate)} / write{' '}
+                {formatRate(spend.total.cacheWriteRate)}
+              </span>
+            </li>
+          </ul>
           <div className="flex items-baseline justify-between gap-2 text-xs">
-            <span className="font-medium text-foreground">{formatUsd(spend.total.costUsd)}</span>
+            <span className="font-medium text-foreground">
+              {formatUsd(spend.total.costUsd)}{' '}
+              <span className="text-2xs font-normal text-muted-foreground">
+                {totalCostSourceLabel(spend)}
+              </span>
+            </span>
             <span className="text-2xs text-muted-foreground">
               cache saved {formatUsd(spend.total.cacheSavingsUsd)}
             </span>
@@ -290,7 +335,7 @@ export function ActivityContext({ threadId, showPrompt }: { threadId: string; sh
           <div className="flex items-baseline justify-between gap-2 text-2xs text-muted-foreground">
             <span>Today</span>
             <span className="tabular-nums">
-              {formatUsd(spend.today.usd)} · {formatTokenCount(spend.today.tokens)} tok ·{' '}
+              {formatTokenCount(spend.today.tokens)} tok · {formatUsd(spend.today.usd)} ·{' '}
               {spend.today.turns} turns
             </span>
           </div>
@@ -309,18 +354,16 @@ export function ActivityContext({ threadId, showPrompt }: { threadId: string; sh
                   title={`in ${formatTokenCount(turn.inputTokens)} · cached ${formatTokenCount(turn.cachedInputTokens)} · cache write ${formatTokenCount(turn.cacheWriteInputTokens)} · out ${formatTokenCount(turn.outputTokens)} · reasoning ${formatTokenCount(turn.reasoningOutputTokens)} · ${turn.costSource}`}
                   className="flex h-6 items-center gap-2 text-2xs"
                 >
-                  <span className="min-w-0 flex-1 truncate text-foreground">{turn.modelId}</span>
                   <span className="tabular-nums text-muted-foreground">
-                    {formatTokenCount(
-                      turn.inputTokens + turn.outputTokens + turn.reasoningOutputTokens,
-                    )}{' '}
-                    tok
+                    {formatTokenCount(turn.inputTokens)}/{formatTokenCount(turn.outputTokens)}/
+                    {formatTokenCount(turn.reasoningOutputTokens)}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-foreground">{turn.modelId}</span>
+                  <span className="w-14 text-right tabular-nums text-muted-foreground">
+                    {formatUsd(turn.costUsd)}
                   </span>
                   <span className="tabular-nums text-muted-foreground">
                     saved {formatUsd(turn.cacheSavingsUsd)}
-                  </span>
-                  <span className="w-14 text-right tabular-nums text-muted-foreground">
-                    {formatUsd(turn.costUsd)}
                   </span>
                 </li>
               ))}

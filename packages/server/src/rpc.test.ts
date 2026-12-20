@@ -584,6 +584,122 @@ describe('rpc registry', () => {
     }
   });
 
+  it('estimates cost for a priced model at read time and keeps provenance honest', async () => {
+    const { ctx, handlers } = fixture();
+    const now = new Date().toISOString();
+    ctx.repos.providers.upsert({
+      id: 'prv_openai',
+      kind: 'openai-compatible',
+      label: 'OpenAI',
+      config: {},
+    });
+    ctx.repos.providers.upsert({
+      id: 'prv_claude',
+      kind: 'claude',
+      label: 'Claude',
+      config: {},
+    });
+    for (const [threadId, providerId] of [
+      ['thr_est', 'prv_openai'],
+      ['thr_claude', 'prv_claude'],
+    ] as const) {
+      ctx.repos.projects.add({
+        id: `prj_${threadId}`,
+        name: threadId,
+        path: join(ctx.env.root, threadId),
+        defaultBranch: 'main',
+        createdAt: now,
+      });
+      ctx.repos.threads.create({
+        id: threadId,
+        projectId: `prj_${threadId}`,
+        parentThreadId: null,
+        title: threadId,
+        providerId,
+        modelId: 'model-x',
+        executionMode: 'work',
+        permissionMode: 'ask',
+        status: 'idle',
+        worktreePath: null,
+        branch: null,
+        baseBranch: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    writePriceIndex();
+    // OpenAI-compatible frame: input includes cache reads. A priced model with no
+    // reported cost fills the estimate in at read time as 'estimated'.
+    seedUsage(ctx, 'thr_est', 'turn_est', {
+      providerId: 'prv_openai',
+      inputTokens: 1_000_000,
+      cachedInputTokens: 400_000,
+    });
+    // An unknown model on the same kind: the estimate stays null and so does the cost.
+    seedUsage(ctx, 'thr_est', 'turn_unknown', {
+      providerId: 'prv_openai',
+      modelId: 'no-price-model',
+    });
+    // Claude frame with a reported cost: the stored provenance stays as it is.
+    seedUsage(ctx, 'thr_claude', 'turn_reported', {
+      providerId: 'prv_claude',
+      inputTokens: 1_000_000,
+      cachedInputTokens: 400_000,
+      costUsd: 0.5,
+      costSource: 'reported',
+    });
+
+    const response = await dispatch(handlers, {
+      id: 'est',
+      method: 'usage.get',
+      params: { threadId: 'thr_est' },
+    });
+    expect(response.ok).toBe(true);
+    if (response.ok) {
+      const result = response.result as {
+        turns: {
+          turnId: string;
+          costUsd: number | null;
+          costSource: string;
+          cacheHitRate: number | null;
+          cacheWriteRate: number | null;
+        }[];
+        total: { costUsd: number | null; cacheHitRate: number | null };
+      };
+      const estimated = result.turns.find((turn) => turn.turnId === 'turn_est');
+      // 600k uncached at the input price plus 400k cached at the cache-read price.
+      expect(estimated?.costUsd).toBeCloseTo(0.64);
+      expect(estimated?.costSource).toBe('estimated');
+      // The inclusive shape reads the hit rate over the full input.
+      expect(estimated?.cacheHitRate).toBeCloseTo(0.4);
+      expect(estimated?.cacheWriteRate).toBe(0);
+      const unknown = result.turns.find((turn) => turn.turnId === 'turn_unknown');
+      expect(unknown?.costUsd).toBeNull();
+      expect(unknown?.costSource).toBe('unknown');
+      expect(unknown?.cacheHitRate).toBeNull();
+      expect(unknown?.cacheWriteRate).toBeNull();
+      expect(result.total.costUsd).toBeCloseTo(0.64);
+      expect(result.total.cacheHitRate).toBeCloseTo(0.4);
+    }
+
+    const claude = await dispatch(handlers, {
+      id: 'claude',
+      method: 'usage.get',
+      params: { threadId: 'thr_claude' },
+    });
+    expect(claude.ok).toBe(true);
+    if (claude.ok) {
+      const result = claude.result as {
+        turns: { costUsd: number | null; costSource: string; cacheHitRate: number | null }[];
+      };
+      expect(result.turns[0]?.costUsd).toBe(0.5);
+      expect(result.turns[0]?.costSource).toBe('reported');
+      // The claude kind reads input already excluding cache reads, so the rate spans
+      // input plus the cached part.
+      expect(result.turns[0]?.cacheHitRate).toBeCloseTo(400_000 / 1_400_000);
+    }
+  });
+
   it('returns the app-wide day total and excludes yesterday', async () => {
     const { ctx, handlers } = fixture();
     seedUsageThread(ctx, 'thr_day');
