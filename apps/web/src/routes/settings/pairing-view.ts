@@ -1,4 +1,4 @@
-import type { PairCreateResult } from '@tuffcode/contracts';
+import type { PairCreateResult, RemoteSettings } from '@tuffcode/contracts';
 import { encode, type QrCodeGenerateResult } from 'uqr';
 
 /**
@@ -121,4 +121,34 @@ export function pairingErrorMessage(
     return error.message;
   }
   return error instanceof Error ? error.message : fallback;
+}
+
+const WILDCARD_BINDS = new Set(['0.0.0.0', '::', '[::]']);
+
+/**
+ * The settings one click on "Pair device" applies. The bind only moves off loopback, and
+ * plain HTTP on the LAN is only accepted when no HTTPS public address is configured.
+ */
+export function oneClickPairingSettings(remote: RemoteSettings): RemoteSettings {
+  const bind = remote.bindHost.trim();
+  const wildcard = WILDCARD_BINDS.has(bind);
+  const loopback =
+    bind === 'localhost' || bind === '::1' || bind === '[::1]' || bind.startsWith('127.');
+  const https = remote.publicUrl.trim().startsWith('https://');
+  return {
+    ...remote,
+    enabled: true,
+    bindHost: wildcard || !loopback ? remote.bindHost : '0.0.0.0',
+    allowInsecureLan: https ? remote.allowInsecureLan : true,
+  };
+}
+
+/** One line stating what is listening and whether the traffic is encrypted, or null. */
+export function pairingListenLine(remote: RemoteSettings): string | null {
+  if (!remote.enabled) return null;
+  const plain = !remote.publicUrl.trim().startsWith('https://');
+  return (
+    `Remote access is on, listening on ${remote.bindHost}:${remote.port}.` +
+    (plain ? ' Phone traffic on this network is plain HTTP and is not encrypted.' : '')
+  );
 }

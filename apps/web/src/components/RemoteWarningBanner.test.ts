@@ -221,6 +221,8 @@ describe('replayed warnings and clearing', () => {
     publicUrl: '',
     allowedOrigins: [],
     allowInsecureLan: false,
+    tunnelConsent: false,
+    tunnelRoute: '',
   };
 
   it('does not clear a live bind failure when a non-listener field changes', () => {

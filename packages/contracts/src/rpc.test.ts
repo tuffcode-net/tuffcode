@@ -741,6 +741,10 @@ const fixtures: Record<RpcMethod, MethodFixture> = {
       ],
     },
   },
+  'remote.tunnel': {
+    params: {},
+    result: { state: 'off' },
+  },
   'providers.modelAdd': {
     params: { providerId: 'prov-claude', modelId: 'claude-opus-9' },
     result: [model],
@@ -1064,6 +1068,7 @@ const expectedMethods: RpcMethod[] = [
   'providers.test',
   'providers.upsert',
   'remote.interfaces',
+  'remote.tunnel',
   'search.clearKey',
   'search.setKey',
   'search.status',
@@ -1971,6 +1976,8 @@ describe('settings', () => {
         publicUrl: '',
         allowedOrigins: [],
         allowInsecureLan: false,
+        tunnelConsent: false,
+        tunnelRoute: '',
       },
       browser: {
         allowedOrigins: [],

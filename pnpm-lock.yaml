@@ -355,6 +355,9 @@ importers:
 
   packages/server:
     dependencies:
+      '@opentunnel/client':
+        specifier: 0.7.0
+        version: 0.7.0(effect@4.2.1)(undici@7.30.2)
       '@tuffcode/adapters':
         specifier: workspace:*
         version: link:../adapters
@@ -367,6 +370,9 @@ importers:
       '@tuffcode/shared':
         specifier: workspace:*
         version: link:../shared
+      effect:
+        specifier: 4.2.1
+        version: 4.2.1
       node-pty:
         specifier: 'catalog:'
         version: 1.2.0-beta.18
@@ -898,6 +904,21 @@ packages:
   '@opentelemetry/api@1.10.0':
     resolution: {integrity: sha512-lMkyes8iHrG+mk6WH7X70MdCLI2RS0FwNBY1PyQ8UemaijE2m5mv5A0Niy3HtbYTFrgkUEQjFMXmSAk2hQDuPQ==}
     engines: {node: '>=8.0.0'}
+
+  '@opentunnel/client@0.7.0':
+    resolution: {integrity: sha512-JAbqkXbmawcZAMjFYHcANtcYHleV7JvdoZVWj4kc2ne/TNGoID85x5Qe/+4e04yOaMWRETjAWqYlYDycSst4hw==}
+    engines: {bun: '>=1.4.0', node: '>=22'}
+    peerDependencies:
+      effect: ^4.0.0
+      undici: '>=7.0.0'
+    peerDependenciesMeta:
+      undici:
+        optional: true
+
+  '@opentunnel/protocol@0.7.0':
+    resolution: {integrity: sha512-U/ohurqlQQO521DpKZkPMn8pgKs8ekE/8xz2uq7yUY8e1kWGWt2052COx/P52s08qFs9QJMEV9KO5VW5AFrJvg==}
+    peerDependencies:
+      effect: ^4.0.0
 
   '@oxc-project/types@0.156.0':
     resolution: {integrity: sha512-1Duyg48TdJNdyhEB8Xn1L36bT9Pv6GUtlKjHxOys8xkaF/rQq3XJE+bAurSK/AgIz5mGFsb77cn9Pb20+WCScw==}
@@ -2084,6 +2105,9 @@ packages:
 
   ee-first@1.1.1:
     resolution: {integrity: sha512-WMwm9LhRUo+WUaRN+vRuETqG89IgZphVSNkdFgeb6sS/E4OrDIN7t48CAewSHXc6C8lefD8KKfr5vY61brQlow==}
+
+  effect@4.2.1:
+    resolution: {integrity: sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw==}
 
   ejs@3.1.10:
     resolution: {integrity: sha512-UeJmFfOrAQS8OJWPZ4qtgHyWExa088/MtK5UEyoJGFH67cDEXkZSviOiKRCZ4Xij0zxI3JECgYs3oKx+AizQBA==}
@@ -4172,6 +4196,17 @@ snapshots:
 
   '@opentelemetry/api@1.10.0': {}
 
+  '@opentunnel/client@0.7.0(effect@4.2.1)(undici@7.30.2)':
+    dependencies:
+      '@opentunnel/protocol': 0.7.0(effect@4.2.1)
+      effect: 4.2.1
+    optionalDependencies:
+      undici: 7.30.2
+
+  '@opentunnel/protocol@0.7.0(effect@4.2.1)':
+    dependencies:
+      effect: 4.2.1
+
   '@oxc-project/types@0.156.0': {}
 
   '@oxfmt/binding-android-arm-eabi@0.80.0':
@@ -5106,6 +5141,8 @@ snapshots:
       readable-stream: 2.3.8
 
   ee-first@1.1.1: {}
+
+  effect@4.2.1: {}
 
   ejs@3.1.10:
     dependencies:

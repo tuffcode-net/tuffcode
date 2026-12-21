@@ -1,4 +1,5 @@
 import type { PairCreateResult } from '@tuffcode/contracts';
+import { DEFAULT_REMOTE_SETTINGS } from '@tuffcode/contracts';
 import jsQR from 'jsqr';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -7,11 +8,13 @@ import { PairingCard } from './pairing-card';
 import {
   formatPairingCountdown,
   livePairing,
+  oneClickPairingSettings,
   PAIRING_CREATE_LIMIT,
   PAIRING_SAVE_FIRST_MESSAGE,
   pairingBudgetAfterCreate,
   pairingCreateWaitMs,
   pairingErrorMessage,
+  pairingListenLine,
   RemoteRequestError,
 } from './pairing-view';
 
@@ -231,5 +234,82 @@ describe('pairingErrorMessage', () => {
       pairingErrorMessage(new RemoteRequestError(400, 'no-public-url', 'no address is configured')),
     ).toBe('no address is configured');
     expect(pairingErrorMessage(new Error('offline'))).toBe('offline');
+  });
+});
+
+describe('oneClickPairingSettings', () => {
+  it('turns remote access on and moves the default loopback bind to the wildcard', () => {
+    const next = oneClickPairingSettings(DEFAULT_REMOTE_SETTINGS);
+
+    expect(next.enabled).toBe(true);
+    expect(next.bindHost).toBe('0.0.0.0');
+    expect(next.allowInsecureLan).toBe(true);
+    expect(next.port).toBe(DEFAULT_REMOTE_SETTINGS.port);
+    expect(next.allowedOrigins).toEqual(DEFAULT_REMOTE_SETTINGS.allowedOrigins);
+  });
+
+  it('keeps the existing allowInsecureLan value when an HTTPS publicUrl is configured', () => {
+    const next = oneClickPairingSettings({
+      ...DEFAULT_REMOTE_SETTINGS,
+      publicUrl: 'https://my-machine.tailnet.ts.net',
+      allowInsecureLan: false,
+    });
+
+    expect(next.enabled).toBe(true);
+    expect(next.allowInsecureLan).toBe(false);
+    expect(next.bindHost).toBe('0.0.0.0');
+  });
+
+  it('keeps a concrete LAN bind address as the user picked it', () => {
+    const next = oneClickPairingSettings({
+      ...DEFAULT_REMOTE_SETTINGS,
+      bindHost: '192.168.1.20',
+    });
+
+    expect(next.enabled).toBe(true);
+    expect(next.bindHost).toBe('192.168.1.20');
+    expect(next.allowInsecureLan).toBe(true);
+  });
+
+  it('keeps a wildcard bind address as it already is', () => {
+    const next = oneClickPairingSettings({
+      ...DEFAULT_REMOTE_SETTINGS,
+      bindHost: '0.0.0.0',
+    });
+
+    expect(next.bindHost).toBe('0.0.0.0');
+  });
+
+  it('is idempotent: applying it to its own output changes nothing', () => {
+    const once = oneClickPairingSettings(DEFAULT_REMOTE_SETTINGS);
+    const twice = oneClickPairingSettings(once);
+
+    expect(twice).toEqual(once);
+  });
+});
+
+describe('pairingListenLine', () => {
+  it('returns null while remote access is off', () => {
+    expect(pairingListenLine(DEFAULT_REMOTE_SETTINGS)).toBeNull();
+  });
+
+  it('warns about plain HTTP traffic with the default settings', () => {
+    const line = pairingListenLine(oneClickPairingSettings(DEFAULT_REMOTE_SETTINGS));
+
+    expect(line).toBe(
+      'Remote access is on, listening on 0.0.0.0:4310.' +
+        ' Phone traffic on this network is plain HTTP and is not encrypted.',
+    );
+  });
+
+  it('keeps the HTTPS path free of the plain HTTP warning', () => {
+    const line = pairingListenLine(
+      oneClickPairingSettings({
+        ...DEFAULT_REMOTE_SETTINGS,
+        publicUrl: 'https://my-machine.tailnet.ts.net',
+      }),
+    );
+
+    expect(line).toBe('Remote access is on, listening on 0.0.0.0:4310.');
   });
 });
