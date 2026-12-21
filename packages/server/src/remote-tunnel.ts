@@ -145,6 +145,10 @@ export function createRemoteTunnel(deps: RemoteTunnelDeps): {
   let url: string | undefined;
   let errorMessage: string | undefined;
   let hostname: string | undefined;
+  // The route label behind the current tunnel. The relay's identity hostname is the
+  // apex, while a phone's Host header carries the full route form `<route>.<apex>`,
+  // so the host policy must compare the route form.
+  let routeName: string | undefined;
   let client: TunnelSdkClient | undefined;
   let connection: { closed: Promise<void>; close(): Promise<void> } | undefined;
   let listener: { target: string; close(): Promise<void> } | undefined;
@@ -214,6 +218,7 @@ export function createRemoteTunnel(deps: RemoteTunnelDeps): {
           }
           connection = opened;
           hostname = opened.tunnel.hostname;
+          routeName = route;
           setState('ready', `https://${route}.${hostname}`);
           const failClosed = (): void => {
             if (run !== generation || phase !== 'ready') return;
@@ -246,6 +251,7 @@ export function createRemoteTunnel(deps: RemoteTunnelDeps): {
     generation += 1;
     setState('off');
     hostname = undefined;
+    routeName = undefined;
     const opened = connection;
     connection = undefined;
     const surface = listener;
@@ -278,6 +284,8 @@ export function createRemoteTunnel(deps: RemoteTunnelDeps): {
       if (client !== undefined) await client.dispose().catch(() => undefined);
       client = undefined;
     },
-    hostname: (): string | undefined => hostname,
+    hostname: (): string | undefined =>
+      // The full route form a phone sends as its Host header, not the relay's apex.
+      hostname !== undefined && routeName !== undefined ? `${routeName}.${hostname}` : hostname,
   };
 }

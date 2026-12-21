@@ -147,7 +147,8 @@ describe('remote tunnel', () => {
     const status = setup.tunnel.status();
     expect(status.state).toBe('ready');
     expect(status.url).toBe(`https://${route}.a1b2c3d4.opentunnel.xyz`);
-    expect(setup.tunnel.hostname()).toBe('a1b2c3d4.opentunnel.xyz');
+    // The full route form a phone sends as its Host header, not the relay's apex.
+    expect(setup.tunnel.hostname()).toBe(`${route}.a1b2c3d4.opentunnel.xyz`);
   });
 
   it('without consent or with enabled false stays off and never connects', async () => {
