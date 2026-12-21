@@ -113,6 +113,43 @@ describe('environment section', () => {
       expect(text).not.toContain('zsh');
     }
   });
+
+  it('appends the remote machine sentence to the environment section', () => {
+    const assembly = assemblePrompt({
+      platform: 'linux',
+      remote: { label: 'vps one' },
+      turnContext: {
+        date: '2026-12-21',
+        mode: 'work',
+        cwd: '/srv/app',
+        projectName: 'remote app',
+        brainSlice: '',
+      },
+      userMessage: 'hello',
+    });
+    const environment = assembly.sections.find((entry) => entry.name === 'environment');
+    expect(environment?.text).toContain('Your tools run on the remote machine vps one');
+    expect(environment?.text).toContain('file paths belong to that machine, not the desktop');
+    // The reported platform is the machine that executes, not the desktop.
+    expect(environment?.text).toContain('Platform: Linux');
+    expect(environment?.text).not.toContain('pwsh');
+  });
+
+  it('leaves the remote sentence off a local turn', () => {
+    const assembly = assemblePrompt({
+      platform: 'win32',
+      turnContext: {
+        date: '2026-12-21',
+        mode: 'work',
+        cwd: 'D:/repo',
+        projectName: 'app',
+        brainSlice: '',
+      },
+      userMessage: 'hello',
+    });
+    const environment = assembly.sections.find((entry) => entry.name === 'environment');
+    expect(environment?.text).not.toContain('remote machine');
+  });
 });
 
 describe('model variants', () => {

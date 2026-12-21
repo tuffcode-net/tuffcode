@@ -6,6 +6,14 @@ import type { Repos } from './db/repos/index.js';
 import { badRequest, conflict, notFound } from './errors.js';
 import { detectDefaultBranch, removeWorktree, repoRoot, samePath } from './git/worktree.js';
 
+/** The last segment of a POSIX path, for a remote directory the desktop cannot read. */
+function posixBasename(path: string): string {
+  const parts = path.split('/').filter((part) => part.length > 0);
+  const name = parts[parts.length - 1];
+  if (name === undefined || name.length === 0) throw badRequest('remote directory is required');
+  return name;
+}
+
 /**
  * Adds the repository containing `path`. The stored path is the repository root, so
  * adding a subdirectory and adding the root resolve to the same project.
@@ -24,6 +32,35 @@ export async function addProject(repos: Repos, path: string): Promise<Project> {
     path: root,
     defaultBranch: await detectDefaultBranch(root),
     createdAt: new Date().toISOString(),
+  });
+}
+
+/**
+ * Adds a project that lives on a remote SSH machine. The desktop cannot read the
+ * directory, so the local `existsSync` and git checks are skipped and the name comes
+ * from the last path segment. The agent discovers the real default branch through its
+ * bash tool; the row starts on `main`.
+ */
+export async function addRemoteProject(
+  repos: Repos,
+  path: string,
+  machineId: string,
+): Promise<Project> {
+  const machine = repos.sshMachines.get(machineId);
+  if (machine === undefined) throw notFound('machine not found');
+  const trimmed = path.trim();
+  if (trimmed.length === 0) throw badRequest('remote directory is required');
+  if (!trimmed.startsWith('/')) throw badRequest('remote directory must be an absolute POSIX path');
+  if (repos.projects.findByPath(trimmed) !== undefined) {
+    throw conflict('project is already added');
+  }
+  return repos.projects.add({
+    id: newId('prj'),
+    name: posixBasename(trimmed),
+    path: trimmed,
+    defaultBranch: 'main',
+    createdAt: new Date().toISOString(),
+    machineId: machine.id,
   });
 }
 

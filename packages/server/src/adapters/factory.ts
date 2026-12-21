@@ -86,6 +86,8 @@ export interface AdapterDepsOptions {
   mcpServers?: AdapterDeps['mcpServers'];
   /** Post-write diagnostics for the harness edit and write tools. */
   diagnostics?: AdapterDeps['diagnostics'];
+  /** The SSH port every remote harness tool routes through. */
+  remoteExec?: AdapterDeps['remoteExec'];
 }
 
 /** Filters the environment to string values, which is all an adapter may pass on. */
@@ -108,6 +110,7 @@ export function createAdapterDeps(options: AdapterDepsOptions): AdapterDeps {
     ...(options.extraTool === undefined ? {} : { extraTool: options.extraTool }),
     ...(options.mcpServers === undefined ? {} : { mcpServers: options.mcpServers }),
     ...(options.diagnostics === undefined ? {} : { diagnostics: options.diagnostics }),
+    ...(options.remoteExec === undefined ? {} : { remoteExec: options.remoteExec }),
   };
 }
 

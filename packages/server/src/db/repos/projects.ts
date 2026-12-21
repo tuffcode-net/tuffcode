@@ -8,6 +8,8 @@ export interface AddProjectInput {
   path: string;
   defaultBranch: string;
   createdAt: string;
+  /** The SSH machine the project lives on; null for a project on the desktop itself. */
+  machineId?: string | null;
 }
 
 export interface ProjectMeta {
@@ -25,6 +27,9 @@ export interface ProjectsRepo {
   updateMeta(id: string, meta: ProjectMeta, at: string): void;
 }
 
+const PROJECT_COLUMNS =
+  'id, name, path, default_branch, created_at, last_opened_at, machine_id';
+
 export function mapProject(row: SqlRow): Project {
   return {
     id: text(row, 'id'),
@@ -33,23 +38,22 @@ export function mapProject(row: SqlRow): Project {
     defaultBranch: text(row, 'default_branch'),
     createdAt: text(row, 'created_at'),
     lastOpenedAt: nullableText(row, 'last_opened_at'),
+    machineId: nullableText(row, 'machine_id'),
   };
 }
 
 export function createProjectsRepo(db: DatabaseSync): ProjectsRepo {
   const selectAll = db.prepare(
-    'SELECT id, name, path, default_branch, created_at, last_opened_at FROM projects ORDER BY last_opened_at DESC, created_at ASC',
+    `SELECT ${PROJECT_COLUMNS} FROM projects ORDER BY last_opened_at DESC, created_at ASC`,
   );
-  const selectOne = db.prepare(
-    'SELECT id, name, path, default_branch, created_at, last_opened_at FROM projects WHERE id = ?',
-  );
+  const selectOne = db.prepare(`SELECT ${PROJECT_COLUMNS} FROM projects WHERE id = ?`);
   const selectByPath = db.prepare(
     process.platform === 'win32'
-      ? 'SELECT id, name, path, default_branch, created_at, last_opened_at FROM projects WHERE path = ? COLLATE NOCASE'
-      : 'SELECT id, name, path, default_branch, created_at, last_opened_at FROM projects WHERE path = ?',
+      ? `SELECT ${PROJECT_COLUMNS} FROM projects WHERE path = ? COLLATE NOCASE`
+      : `SELECT ${PROJECT_COLUMNS} FROM projects WHERE path = ?`,
   );
   const insert = db.prepare(
-    'INSERT INTO projects (id, name, path, default_branch, created_at, last_opened_at) VALUES (?, ?, ?, ?, ?, ?)',
+    'INSERT INTO projects (id, name, path, default_branch, created_at, last_opened_at, machine_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
   );
   const removeRow = db.prepare('DELETE FROM projects WHERE id = ?');
   const touchRow = db.prepare('UPDATE projects SET last_opened_at = ? WHERE id = ?');
@@ -77,6 +81,7 @@ export function createProjectsRepo(db: DatabaseSync): ProjectsRepo {
         input.defaultBranch,
         input.createdAt,
         input.createdAt,
+        input.machineId ?? null,
       );
       const created = get(input.id);
       if (created === undefined) throw new Error('project insert did not persist');

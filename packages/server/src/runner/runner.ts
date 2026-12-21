@@ -231,11 +231,14 @@ interface ResolvedAttachments {
  * inside the worktree; an inline attachment is already bytes and only needs its kind; a
  * stored id is read back from the attachment store so a retry or replay still works.
  * One bad attachment is dropped with a warning instead of failing the whole message,
- * because the user's text and the other files are still worth sending.
+ * because the user's text and the other files are still worth sending. `allowPaths` is
+ * false for a remote project: a path the renderer picked names a desktop file, which is
+ * not the machine the agent works on, so it is dropped with a notice.
  */
 async function resolveAttachments(
   worktreePath: string,
   attachments: readonly Attachment[],
+  allowPaths: boolean,
 ): Promise<ResolvedAttachments> {
   const resolved: TurnContext['attachments'] = [];
   const warnings: string[] = [];
@@ -279,6 +282,12 @@ async function resolveAttachments(
     }
     if (attachment.path === undefined) {
       warnings.push(`${attachment.name} had no file to send.`);
+      continue;
+    }
+    if (!allowPaths) {
+      warnings.push(
+        `${attachment.name} was not sent: this thread runs on a remote machine, so a local file path cannot be attached. Attach the file content instead.`,
+      );
       continue;
     }
     let target: string;
@@ -744,7 +753,11 @@ export function createRunner(deps: RunnerDeps): Runner {
         createdAt,
         controller,
       } = input;
-      const resolved = await resolveAttachments(worktreePath, attachments);
+      const resolved = await resolveAttachments(
+        worktreePath,
+        attachments,
+        project.machineId === null,
+      );
       if (resolved.attachments.length === 0 && text.trim().length === 0) {
         throw badRequest(resolved.warnings[0] ?? 'the message has no content');
       }
@@ -904,6 +917,10 @@ export function createRunner(deps: RunnerDeps): Runner {
           )
         : null;
       const effort = turnReasoningEffort(thread, provider.config);
+      // A project on an SSH machine gives the tools a remote port and the prompt a
+      // machine platform; every local project keeps today's context untouched.
+      const machine =
+        project.machineId === null ? undefined : repos.sshMachines.get(project.machineId);
       const ctx: TurnContext = {
         turnId,
         threadId: thread.id,
@@ -918,6 +935,17 @@ export function createRunner(deps: RunnerDeps): Runner {
         vision: threadVision(repos, thread),
         signal: controller.signal,
         retryBudget: new RetryBudget(),
+        ...(machine !== undefined && project.machineId !== null
+          ? {
+              remote: {
+                machineId: project.machineId,
+                // The read-only classifier only separates darwin from POSIX; any other
+                // remote OS classifies as linux. A failed probe is retried on connect.
+                platform: machine?.platform === 'darwin' ? 'darwin' : 'linux',
+                label: machine?.label ?? project.name,
+              },
+            }
+          : {}),
         ...(policy.toolAllowlist === undefined ? {} : { toolAllowlist: policy.toolAllowlist }),
         toolOptions,
         ...(policy.profile === undefined ? {} : { toolProfile: policy.profile }),
@@ -1086,7 +1114,11 @@ export function createRunner(deps: RunnerDeps): Runner {
         }
         const turnId = newId('turn');
         const createdAt = nowIso();
-        const resolved = await resolveAttachments(worktreePath, attachments);
+        const resolved = await resolveAttachments(
+          worktreePath,
+          attachments,
+          project.machineId === null,
+        );
         if (resolved.attachments.length === 0 && text.trim().length === 0) {
           throw badRequest(resolved.warnings[0] ?? 'the message has no content');
         }

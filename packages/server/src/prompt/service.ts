@@ -273,17 +273,22 @@ export function planPrompt(repos: Repos, input: PromptPlanInput): PromptPlan {
 
   const skillPlan = planSkills(repos, project.path, message, settings, input.toolOptions);
   const projectRules = loadProjectRules(project.path, message);
+  // A remote project has no local root to read, so the mention expansion is skipped and
+  // project rules load from the checkout the desktop already has.
+  const isRemote = project.machineId !== null;
   // A mention is a file read the model asked for with text, so it resolves inside the
   // turn's worktree and never fails the turn: a refused path is listed without content.
   let mentions = '';
-  try {
-    mentions = expandMentionFiles({
-      root: thread.worktreePath ?? project.path,
-      message,
-      confirmedSecrets: input.confirmedSecrets,
-    }).text;
-  } catch {
-    mentions = '';
+  if (!isRemote) {
+    try {
+      mentions = expandMentionFiles({
+        root: thread.worktreePath ?? project.path,
+        message,
+        confirmedSecrets: input.confirmedSecrets,
+      }).text;
+    } catch {
+      mentions = '';
+    }
   }
   // Only a subagent row makes this a child turn. Council planner, task and review
   // threads also carry a parentThreadId, and they keep the main prompt: they have a
@@ -293,10 +298,18 @@ export function planPrompt(repos: Repos, input: PromptPlanInput): PromptPlan {
   const profile =
     subagentChild === undefined ? undefined : SUBAGENT_TOOL_PROFILES[subagentChild.type];
   const reviewComments = renderReviewComments(repos, thread.id);
+  // The environment section reports the machine that executes: the SSH machine for a
+  // remote project, this desktop otherwise. A machine row with no recorded platform
+  // falls back to Linux, the mainstream VPS.
+  const machine =
+    project.machineId === null ? undefined : repos.sshMachines.get(project.machineId);
   const assembly = assemblePrompt({
     role,
     capabilities: promptCapabilities(settings, input.toolOptions, profile),
-    platform: promptPlatform(process.platform),
+    platform: isRemote
+      ? promptPlatform(machine?.platform ?? 'linux')
+      : promptPlatform(process.platform),
+    ...(isRemote ? { remote: { label: machine?.label ?? project.name } } : {}),
     model: { providerId: thread.providerId, modelId: thread.modelId },
     customInstructions: settings.customInstructions,
     projectRules: projectRules.text,

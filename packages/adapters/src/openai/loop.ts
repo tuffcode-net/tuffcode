@@ -303,7 +303,7 @@ function planToolCall(
       decision: null,
     };
   } else {
-    decision = classifyTool(name, args ?? {}, ctx.permissionMode);
+    decision = classifyTool(name, args ?? {}, ctx.permissionMode, ctx.remote?.platform ?? process.platform);
   }
   if (decision === 'deny') {
     return {

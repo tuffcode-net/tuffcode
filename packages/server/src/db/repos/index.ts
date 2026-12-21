@@ -17,6 +17,7 @@ import {
   type RemoteSessionsRepo,
 } from './remote-sessions.js';
 import { createSettingsRepo, type SettingsRepo } from './settings.js';
+import { createSshMachinesRepo, type SshMachinesRepo } from './ssh-machines.js';
 import { createSubagentsRepo, type SubagentsRepo } from './subagents.js';
 import { createThreadsRepo, type ThreadsRepo } from './threads.js';
 import { createTodosRepo, type TodosRepo } from './todos.js';
@@ -43,6 +44,7 @@ export interface Repos {
   plugins: PluginsRepo;
   remoteSessions: RemoteSessionsRepo;
   peers: PeersRepo;
+  sshMachines: SshMachinesRepo;
   /** Runs `fn` in a transaction on the shared connection; nesting is rejected. */
   transaction<T>(fn: () => T): T;
 }
@@ -69,6 +71,7 @@ export function createRepos(db: DatabaseSync): Repos {
     plugins: createPluginsRepo(db),
     remoteSessions: createRemoteSessionsRepo(db),
     peers: createPeersRepo(db),
+    sshMachines: createSshMachinesRepo(db),
     transaction: (fn) => transaction(db, fn),
   };
 }
@@ -105,6 +108,13 @@ export type {
   UpsertProviderInput,
 } from './providers.js';
 export type { SettingsRepo } from './settings.js';
+export type {
+  CreateSshMachineInput,
+  SshMachineRecord,
+  SshMachinesRepo,
+  UpdateSshMachineInput,
+} from './ssh-machines.js';
+export { newMachineId, toMachine } from './ssh-machines.js';
 export type { CreatePeerInput, PeerRecord, PeersRepo, UpdatePeerInput } from './peers.js';
 export type {
   CreateRemoteSessionInput,

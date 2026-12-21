@@ -61,6 +61,25 @@ const project: Project = {
   defaultBranch: 'main',
   createdAt: at,
   lastOpenedAt: null,
+  machineId: null,
+};
+
+const machine = {
+  id: 'mach_1',
+  label: 'VPS',
+  host: '203.0.113.10',
+  port: 22,
+  username: 'deploy',
+  authMethod: 'password' as const,
+  keySource: null,
+  keyPath: null,
+  hasPassword: true,
+  hasKeyText: false,
+  hasPassphrase: false,
+  hostKeyFingerprint: 'SHA256:abcdef',
+  platform: 'linux',
+  createdAt: at,
+  updatedAt: at,
 };
 
 const thread: Thread = {
@@ -935,6 +954,28 @@ const fixtures: Record<RpcMethod, MethodFixture> = {
       files: [{ path: 'src/a.ts', errors: 2, warnings: 1, sources: ['typescript'] }],
     },
   },
+  'machines.list': { params: {}, result: { machines: [machine] } },
+  'machines.add': {
+    params: {
+      label: 'VPS',
+      host: '203.0.113.10',
+      port: 22,
+      username: 'deploy',
+      authMethod: 'password',
+      password: 'hunter2',
+    },
+    result: machine,
+  },
+  'machines.update': {
+    params: { id: 'mach_1', label: 'Renamed', password: '' },
+    result: machine,
+  },
+  'machines.remove': { params: { id: 'mach_1' }, result: {} },
+  'machines.test': {
+    params: { id: 'mach_1' },
+    result: { hostKeyFingerprint: 'SHA256:abcdef' },
+  },
+  'machines.retrust': { params: { id: 'mach_1', confirm: true }, result: {} },
 };
 
 const expectedMethods: RpcMethod[] = [
@@ -976,6 +1017,12 @@ const expectedMethods: RpcMethod[] = [
   'git.commit',
   'git.pr',
   'git.push',
+  'machines.add',
+  'machines.list',
+  'machines.remove',
+  'machines.retrust',
+  'machines.test',
+  'machines.update',
   'mcp.list',
   'mcp.oauth.disconnect',
   'mcp.oauth.start',
@@ -1113,7 +1160,7 @@ describe('protocol envelope', () => {
     );
   });
 
-  it('exposes exactly the eleven error codes', () => {
+  it('exposes exactly the twelve error codes', () => {
     expect(RpcErrorCodeSchema.options).toEqual([
       'unauthorized',
       'bad-request',
@@ -1126,6 +1173,7 @@ describe('protocol envelope', () => {
       'turn-mismatch',
       'not-steerable',
       'steer-limit',
+      'host-key-changed',
     ]);
   });
 });
@@ -1150,6 +1198,35 @@ describe('rpc methods', () => {
         fixture.result,
       );
     }
+  });
+
+  it('parses a machine view that carries no secret value', () => {
+    const parsed = methods['machines.list'].result.parse({
+      machines: [
+        {
+          id: 'mach_2',
+          label: 'VPS',
+          host: '203.0.113.11',
+          port: 22,
+          username: 'deploy',
+          authMethod: 'key',
+          keySource: 'text',
+          keyPath: null,
+          hasPassword: false,
+          hasKeyText: true,
+          hasPassphrase: true,
+          hostKeyFingerprint: null,
+          platform: null,
+          createdAt: at,
+          updatedAt: at,
+        },
+      ],
+    }) as { machines: Array<Record<string, unknown>> };
+    expect(parsed.machines[0]?.hasPassword).toBe(false);
+    const serialized = JSON.stringify(parsed);
+    expect(serialized).not.toContain('password');
+    expect(serialized).not.toContain('keyText');
+    expect(serialized).not.toContain('passphrase');
   });
 
   it('accepts the round 2 methods with optional fields omitted', () => {

@@ -107,6 +107,8 @@ export interface PromptAssemblyInput {
   capabilities?: PromptCapabilities;
   /** The host the server runs on; absent omits the environment section. */
   platform?: PromptPlatform;
+  /** The remote machine this turn's tools run on; appends one sentence to the environment. */
+  remote?: { label: string };
   /** Provider and model ids, used to pick the small per-model variant. */
   model?: { providerId: string; modelId: string };
 }
@@ -157,7 +159,17 @@ export function assemblePrompt(input: PromptAssemblyInput): AssembledPrompt {
 
   const sections = [section('base', isChild ? CHILD_BASE_SYSTEM_PROMPT : CORE_SYSTEM_PROMPT)];
   if (input.platform !== undefined) {
-    sections.push(section('environment', buildEnvironmentSection(input.platform)));
+    // The environment text describes the machine that executes: the remote machine for
+    // a remote project, this desktop for a local one.
+    const environment = buildEnvironmentSection(input.platform);
+    sections.push(
+      section(
+        'environment',
+        input.remote === undefined
+          ? environment
+          : `${environment}\nYour tools run on the remote machine ${input.remote.label}; file paths belong to that machine, not the desktop.`,
+      ),
+    );
   }
   if (input.model !== undefined) {
     sections.push(section('variant', modelVariant(input.model.providerId, input.model.modelId)));

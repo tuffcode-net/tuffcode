@@ -41,8 +41,11 @@ try {
     target: 'node24',
     sourcemap: false,
     minify: false,
-    // `node:` builtins are external automatically on platform node.
-    external: ['node-pty'],
+    // `node:` builtins are external automatically on platform node. `*.node` and
+    // `cpu-features` keep ssh2's optional native accelerator and its optional
+    // dependency out of the bundle: both are required inside try/catch upstream, so
+    // the runtime falls back to ssh2's pure JS cipher path when they are absent.
+    external: ['node-pty', '*.node', 'cpu-features'],
     // `ws` is CommonJS and requires Node builtins lazily at runtime. ESM output
     // has no `require`, so esbuild's shim would throw "Dynamic require of
     // events is not supported"; a real require from import.meta.url fixes it.

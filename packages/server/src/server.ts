@@ -76,6 +76,9 @@ import { createSearchHolder } from './tools/search/holder.js';
 import { createWebSearchTool } from './tools/search/tool.js';
 import type { Subagents } from './subagents/types.js';
 import { createExtraTools } from './tools/extra.js';
+import { createSshPool } from './ssh/pool.js';
+import { createMachineHandlers } from './ssh/rpc.js';
+import { requireLocalThread } from './remote-thread.js';
 import { createRemoteSockets } from './remote-sockets.js';
 import { attachWebSocket, type AttachedWebSocket } from './ws.js';
 
@@ -294,6 +297,9 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
       accepted: 'env',
     });
   }
+  // One SSH pool over every configured machine. The secret bundle resolves through the
+  // bridge right before each connect; the host key is always verified.
+  const sshPool = createSshPool({ machines: repos.sshMachines, secrets, logger });
   const searchHolder = createSearchHolder({
     secrets,
     settings: () => repos.settings.get(),
@@ -521,6 +527,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
     extraTool: extraTools.run,
     mcpServers: () => mcp.launchMap(),
     diagnostics: postEditDiagnostics,
+    remoteExec: sshPool,
     subagentControl: async (request) => {
       if (subagentsRef === undefined) throw new Error('subagent service is not ready');
       return subagentsRef.control(request);
@@ -594,6 +601,12 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
     diagnostics: (threadId) => {
       const thread = repos.threads.get(threadId);
       if (thread === undefined) return { files: [] };
+      // A remote thread has no local language server: there is no checkout to read.
+      try {
+        requireLocalThread(repos, thread);
+      } catch {
+        return { files: [] };
+      }
       const project = repos.projects.get(thread.projectId);
       const worktree = thread.worktreePath ?? project?.path;
       return worktree === undefined ? { files: [] } : lsp.summaryFor(worktree);
@@ -652,6 +665,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
       createTodoHandlers({ todos }),
       createFileHandlers({ repos }),
       createPluginHandlers({ plugins }),
+      createMachineHandlers({ machines: repos.sshMachines, pool: sshPool, secrets, logger }),
       ...(options.featureHandlers ?? []),
     ],
   });

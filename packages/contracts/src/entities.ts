@@ -178,8 +178,35 @@ export const ProjectSchema = z.object({
   defaultBranch: z.string(),
   createdAt: IsoDateTimeSchema,
   lastOpenedAt: IsoDateTimeSchema.nullable(),
+  /** The SSH machine the project lives on; null for a project on the desktop itself. */
+  machineId: z.string().nullable().default(null),
 });
 export type Project = z.infer<typeof ProjectSchema>;
+
+/**
+ * One remote machine the server reaches over SSH. The row keeps only the shape of the
+ * credential (`authMethod`, `keySource`, `keyPath`, the booleans); the password, the
+ * key text and the passphrase live under the secret bridge and never leave it.
+ */
+export const MachineSchema = z.object({
+  id: IdSchema,
+  label: z.string(),
+  host: z.string(),
+  port: z.number().int().positive(),
+  username: z.string(),
+  authMethod: z.enum(['password', 'key']),
+  keySource: z.enum(['text', 'file']).nullable(),
+  keyPath: z.string().nullable(),
+  hasPassword: z.boolean(),
+  hasKeyText: z.boolean(),
+  hasPassphrase: z.boolean(),
+  /** OpenSSH display fingerprint of the trusted host key; null before the first connect. */
+  hostKeyFingerprint: z.string().nullable(),
+  platform: z.string().nullable(),
+  createdAt: IsoDateTimeSchema,
+  updatedAt: IsoDateTimeSchema,
+});
+export type Machine = z.infer<typeof MachineSchema>;
 
 export const ThreadSchema = z.object({
   id: IdSchema,

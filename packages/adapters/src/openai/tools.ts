@@ -30,6 +30,7 @@ import {
   type Eol,
 } from '@tuffcode/shared';
 import { isExtraToolName } from '../extra-tools.js';
+import { REMOTE_EXECUTORS } from './remote-tools.js';
 import { scanShellCommand, shellFamiliesFor, type ShellFamily } from './readonly-shell.js';
 
 const MAX_OUTPUT = 64 * 1024;
@@ -168,11 +169,12 @@ function readKey(target: string): string {
   return process.platform === 'win32' ? target.toLowerCase() : target;
 }
 
-function hashBytes(bytes: Buffer): string {
+/** The byte hash one harness tool shares with another through the session read-set. */
+export function hashBytes(bytes: Buffer): string {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
-function decodeText(bytes: Buffer): string | null {
+export function decodeText(bytes: Buffer): string | null {
   if (bytes.includes(0)) return null;
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -181,7 +183,7 @@ function decodeText(bytes: Buffer): string | null {
   }
 }
 
-function splitLines(text: string): string[] {
+export function splitLines(text: string): string[] {
   if (text.length === 0) return [];
   const lines = text.split(/\r\n|\n|\r/);
   if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
@@ -192,7 +194,7 @@ function isIgnoredPath(value: string): boolean {
   return value.split(/[\\/]+/).some((segment) => IGNORED_DIRS[segment] === true);
 }
 
-function capOutput(text: string): string {
+export function capOutput(text: string): string {
   if (Buffer.byteLength(text, 'utf8') <= MAX_OUTPUT) return text;
   const note = LF + '[output truncated]';
   const budget = MAX_OUTPUT - Buffer.byteLength(note, 'utf8');
@@ -612,15 +614,31 @@ export function isReadOnlyCommand(command: string): boolean {
   );
 }
 
+/**
+ * Whether a shell command only reads on one platform, whatever the desktop runs on. A
+ * remote turn classifies its bash against the machine that executes, not this host.
+ */
+export function isReadOnlyCommandOnPlatform(
+  command: string,
+  platform: NodeJS.Platform,
+): boolean {
+  return shellFamiliesFor(platform).every((shell) => isReadOnlyCommandFor(command, shell, platform));
+}
+
 export function classifyTool(
   name: ToolName | ExtraToolName,
   args: Record<string, unknown>,
   mode: PermissionMode,
+  platform: NodeJS.Platform = process.platform,
 ): PermissionDecision {
   if (isExtraToolName(name)) return classifyExtraTool(name, args, mode);
   if (name === 'read' || name === 'glob' || name === 'grep') return 'allow';
   if (mode === 'read-only') {
-    if (name === 'bash' && typeof args.command === 'string' && isReadOnlyCommand(args.command)) {
+    if (
+      name === 'bash' &&
+      typeof args.command === 'string' &&
+      isReadOnlyCommandOnPlatform(args.command, platform)
+    ) {
       return 'allow';
     }
     return 'deny';
@@ -1419,6 +1437,14 @@ export async function executeTool(
   if (isExtraToolName(name)) return extraTool(name, args, ctx, runner);
   if (!(TOOL_NAMES as readonly string[]).includes(name)) {
     return fail(`unknown tool: ${name}`);
+  }
+  // A remote turn's tools run on the machine the project lives on, through the one
+  // exec port. readTool stays local-owned; the remote executors cover it as well.
+  if (ctx.remote !== undefined && deps.remoteExec !== undefined) {
+    const remoteExecutor = REMOTE_EXECUTORS[name as ToolName];
+    if (remoteExecutor !== undefined) {
+      return remoteExecutor(parsed, ctx, state, deps);
+    }
   }
   return TOOL_EXECUTORS[name as ToolName](parsed, ctx, state, deps);
 }

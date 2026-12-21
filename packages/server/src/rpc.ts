@@ -51,7 +51,7 @@ import { registerMcpRpc } from './mcp/rpc.js';
 import type { McpService } from './mcp/service.js';
 import { createPeerHandlers } from './peers/rpc.js';
 import type { PeersService } from './peers/service.js';
-import { addProject, listProjects, refreshProject, removeProject } from './projects.js';
+import { addProject, addRemoteProject, listProjects, refreshProject, removeProject } from './projects.js';
 import { createPromptHandlers } from './prompt/rpc.js';
 import { readCachedMetaIndex } from './providers/models-dev.js';
 import { createProviderHandlers } from './providers/rpc.js';
@@ -161,7 +161,9 @@ export function createRpcHandlers(deps: RpcDeps): RpcHandlers {
   }));
 
   define('projects.list', () => listProjects(deps.repos));
-  define('projects.add', ({ path }) => addProject(deps.repos, path));
+  define('projects.add', ({ path, machineId }) =>
+    machineId === undefined ? addProject(deps.repos, path) : addRemoteProject(deps.repos, path, machineId),
+  );
   define('projects.remove', async ({ id, deleteWorktrees }) => {
     await removeProject(deps.repos, id, deleteWorktrees ?? false);
     return {};
