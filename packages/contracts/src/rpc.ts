@@ -433,6 +433,10 @@ export const methods = {
           reasoningOutputTokens: z.number().int().nonnegative(),
           costUsd: z.number().nonnegative().nullable(),
           costSource: z.enum(['reported', 'estimated', 'unknown']),
+          /** Cached input share of all input, or null when there is no cache data. */
+          cacheHitRate: z.number().nullable(),
+          /** Cache-write share of all input, or null when there is no cache data. */
+          cacheWriteRate: z.number().nullable(),
           cacheSavingsUsd: z.number().nonnegative().nullable(),
           createdAt: z.string(),
         }),
@@ -444,6 +448,8 @@ export const methods = {
         outputTokens: z.number().int().nonnegative(),
         reasoningOutputTokens: z.number().int().nonnegative(),
         costUsd: z.number().nonnegative().nullable(),
+        cacheHitRate: z.number().nullable(),
+        cacheWriteRate: z.number().nullable(),
         cacheSavingsUsd: z.number().nonnegative().nullable(),
       }),
       today: z.object({

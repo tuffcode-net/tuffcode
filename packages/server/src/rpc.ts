@@ -1,9 +1,11 @@
 import {
   AdapterEventSchema,
   methods,
+  ProviderKindSchema,
   type AdapterEvent,
   type ClientRequest,
   type EventRow,
+  type ProviderKind,
   type RpcMethod,
   type RpcParams,
   type PermissionMode,
@@ -21,7 +23,13 @@ import { createBrainStore } from './brain/store.js';
 import { createBrowserRpcHandlers } from './browser/rpc.js';
 import type { Browser } from './browser/bridge.js';
 import { createCommentHandlers } from './comments/rpc.js';
-import { cacheSavings } from './context/pricing.js';
+import {
+  cacheRates,
+  cacheSavings,
+  estimateCost,
+  type CacheRates,
+  type CostSource,
+} from './context/pricing.js';
 import { createContextHandlers } from './context/rpc.js';
 import { createCouncilHandlers } from './council/rpc.js';
 import type { Council } from './council/types.js';
@@ -115,6 +123,15 @@ interface MethodDefinition {
 }
 
 const definitions: Record<string, MethodDefinition> = methods;
+
+/** The rates a turn with no cache data carries: null, never a fabricated zero. */
+const NO_CACHE_RATES: CacheRates = { hitRate: null, writeRate: null };
+
+/** The provider kind behind a usage row, or null when the id resolves to no kind. */
+function parseProviderKind(id: string): ProviderKind | null {
+  const parsed = ProviderKindSchema.safeParse(id);
+  return parsed.success ? parsed.data : null;
+}
 
 function parseAdapterEvent(row: EventRow): AdapterEvent {
   const parsed = AdapterEventSchema.safeParse(row.payload);
@@ -250,26 +267,93 @@ export function createRpcHandlers(deps: RpcDeps): RpcHandlers {
     getThread(deps.repos, threadId);
     const index = await readCachedMetaIndex(cacheRoot());
     let savingsUsd: number | null = null;
-    const turns = deps.repos.turnUsage.listByThread(threadId).map((turn) => {
+    let totalCostUsd = 0;
+    let totalHasCost = false;
+    let totalExcludesCache = false;
+    let totalReportsCache = false;
+    const turns = deps.repos.turnUsage.listByThread(threadId).map((turn, turnIndex) => {
+      const counts = {
+        inputTokens: turn.inputTokens,
+        cachedInputTokens: turn.cachedInputTokens,
+        cacheWriteInputTokens: turn.cacheWriteInputTokens,
+        outputTokens: turn.outputTokens,
+        reasoningOutputTokens: turn.reasoningOutputTokens,
+      };
+      // `turn.providerId` is `thread.providerId`; a built-in provider carries its kind
+      // as the id, so the registry resolves a custom record id and the raw id parse
+      // covers the built-ins. An unresolved id keeps the stored cost and reads the
+      // input as the inclusive shape, the default the pricing code applies.
+      const kind = parseProviderKind(
+        deps.repos.providers.get(turn.providerId)?.kind ?? turn.providerId,
+      );
+      const excludesCache = kind === 'claude' || kind === 'anthropic';
+      // The total's frame comes from the first turn: rows persist thread.providerId, so
+      // a thread keeps one provider and the frame matches every row in practice.
+      if (turnIndex === 0) totalExcludesCache = excludesCache;
+      // A provider that reports one lump token count (acp, opencode) has no cache data
+      // at all, so its rates are null rather than a fabricated zero. The reporters
+      // (claude, codex) can genuinely read zero.
+      const reportsCache =
+        kind === 'claude' ||
+        kind === 'anthropic' ||
+        kind === 'codex' ||
+        kind === 'openai-compatible';
+      if (turnIndex === 0) totalReportsCache = reportsCache;
+      const rates = reportsCache ? cacheRates(counts, excludesCache) : NO_CACHE_RATES;
+      // The estimate is read-time only: nothing is written back, so the stored
+      // reported/unknown provenance stays and a price update retroactively improves
+      // old rows. An unresolved kind or an unknown price keeps the stored cost.
+      let costUsd = turn.costUsd;
+      let costSource: CostSource = turn.costSource;
+      if (costUsd === null && index !== null && kind !== null) {
+        const estimate = estimateCost(index, turn.modelId, counts, kind);
+        if (estimate.usd !== null) {
+          costUsd = estimate.usd;
+          costSource = 'estimated';
+        }
+      }
+      if (costUsd !== null) {
+        totalCostUsd += costUsd;
+        totalHasCost = true;
+      }
       // A reported total already includes the cache discount, so it must not also
       // receive a computed saving. Without a cached price the saving is unknown.
       const saving =
         turn.costSource === 'reported' || index === null
           ? null
-          : cacheSavings(index, turn.modelId, {
-              inputTokens: turn.inputTokens,
-              cachedInputTokens: turn.cachedInputTokens,
-              cacheWriteInputTokens: turn.cacheWriteInputTokens,
-              outputTokens: turn.outputTokens,
-              reasoningOutputTokens: turn.reasoningOutputTokens,
-            }).usd;
+          : cacheSavings(index, turn.modelId, counts).usd;
       if (saving !== null) savingsUsd = (savingsUsd ?? 0) + saving;
-      return { ...turn, cacheSavingsUsd: saving };
+      return {
+        ...turn,
+        costUsd,
+        costSource,
+        cacheHitRate: rates.hitRate,
+        cacheWriteRate: rates.writeRate,
+        cacheSavingsUsd: saving,
+      };
     });
+    const stored = deps.repos.turnUsage.totalByThread(threadId);
+    const totalRates = totalReportsCache
+      ? cacheRates(
+          {
+            inputTokens: stored.inputTokens,
+            cachedInputTokens: stored.cachedInputTokens,
+            cacheWriteInputTokens: stored.cacheWriteInputTokens,
+            outputTokens: stored.outputTokens,
+            reasoningOutputTokens: stored.reasoningOutputTokens,
+          },
+          totalExcludesCache,
+        )
+      : NO_CACHE_RATES;
     return {
       turns,
       total: {
-        ...deps.repos.turnUsage.totalByThread(threadId),
+        ...stored,
+        // The response total re-sums the mapped rows so mixed reported and estimated
+        // costs add up; an all-unknown thread keeps a null total cost.
+        costUsd: totalHasCost ? totalCostUsd : null,
+        cacheHitRate: totalRates.hitRate,
+        cacheWriteRate: totalRates.writeRate,
         cacheSavingsUsd: savingsUsd,
       },
       today: deps.repos.turnUsage.todayTotals(),

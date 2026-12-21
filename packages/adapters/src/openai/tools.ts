@@ -32,6 +32,7 @@ import {
 import { isExtraToolName } from '../extra-tools.js';
 import { REMOTE_EXECUTORS } from './remote-tools.js';
 import { scanShellCommand, shellFamiliesFor, type ShellFamily } from './readonly-shell.js';
+import { MAX_PDF_BYTES, pdfToReadText } from './read-pdf.js';
 
 const MAX_OUTPUT = 64 * 1024;
 const MAX_READ_LINES = 2000;
@@ -680,7 +681,14 @@ const readTool: ToolExecutor = async (args, ctx, state) => {
       }
       throw error;
     }
-    const text = decodeText(bytes);
+    let text = decodeText(bytes);
+    if (text === null && /\.pdf$/i.test(target)) {
+      if (bytes.length > MAX_PDF_BYTES) {
+        const megabytes = Math.ceil(bytes.length / (1024 * 1024));
+        return fail(`cannot read ${label}: PDF too large (${megabytes} MB)`);
+      }
+      text = await pdfToReadText(bytes);
+    }
     if (text === null) return fail(`cannot read ${label}: binary or non-UTF-8 file`);
     state.readSet.set(readKey(target), hashBytes(bytes));
     const lines = splitLines(text);

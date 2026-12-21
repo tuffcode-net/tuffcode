@@ -315,6 +315,8 @@ export async function* runTurn(options: RunTurnOptions): AsyncIterable<AdapterEv
       let stopReason: string | null = null;
       let inputTokens: number | undefined;
       let outputTokens: number | undefined;
+      let cachedInputTokens: number | undefined;
+      let cacheWriteInputTokens: number | undefined;
       let streamError: { message: string; retryable: boolean } | null = null;
 
       let streamAttempt = 1;
@@ -361,6 +363,8 @@ export async function* runTurn(options: RunTurnOptions): AsyncIterable<AdapterEv
         stopReason = null;
         inputTokens = undefined;
         outputTokens = undefined;
+        cachedInputTokens = undefined;
+        cacheWriteInputTokens = undefined;
         streamError = null;
 
         try {
@@ -376,6 +380,14 @@ export async function* runTurn(options: RunTurnOptions): AsyncIterable<AdapterEv
               if (usage !== null) {
                 if (typeof usage.input_tokens === 'number') inputTokens = usage.input_tokens;
                 if (typeof usage.output_tokens === 'number') outputTokens = usage.output_tokens;
+                // The cache figures ride the same usage object; dropping them would
+                // persist a thread whose cache hits never show.
+                if (typeof usage.cache_read_input_tokens === 'number') {
+                  cachedInputTokens = usage.cache_read_input_tokens;
+                }
+                if (typeof usage.cache_creation_input_tokens === 'number') {
+                  cacheWriteInputTokens = usage.cache_creation_input_tokens;
+                }
               }
               continue;
             }
@@ -452,6 +464,12 @@ export async function* runTurn(options: RunTurnOptions): AsyncIterable<AdapterEv
               if (usage !== null && typeof usage.output_tokens === 'number') {
                 outputTokens = usage.output_tokens;
               }
+              if (usage !== null && typeof usage.cache_read_input_tokens === 'number') {
+                cachedInputTokens = usage.cache_read_input_tokens;
+              }
+              if (usage !== null && typeof usage.cache_creation_input_tokens === 'number') {
+                cacheWriteInputTokens = usage.cache_creation_input_tokens;
+              }
               continue;
             }
 
@@ -526,6 +544,8 @@ export async function* runTurn(options: RunTurnOptions): AsyncIterable<AdapterEv
           turnId,
           ...(inputTokens !== undefined ? { inputTokens } : {}),
           ...(outputTokens !== undefined ? { outputTokens } : {}),
+          ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
+          ...(cacheWriteInputTokens !== undefined ? { cacheWriteInputTokens } : {}),
         };
       }
       if (stopReason !== null) {

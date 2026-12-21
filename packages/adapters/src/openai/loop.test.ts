@@ -227,6 +227,72 @@ describe('runTurn', () => {
     expect(client.budgets[1]).toBe(budget);
   });
 
+  it('maps the cache and reasoning figures the provider reports into the usage event', async () => {
+    const client = new FakeClient([
+      streamOf([
+        {
+          choices: [{ delta: { content: 'hello' }, finish_reason: 'stop' }],
+          usage: {
+            prompt_tokens: 1000,
+            completion_tokens: 50,
+            prompt_tokens_details: { cached_tokens: 400 },
+            completion_tokens_details: { reasoning_tokens: 30 },
+          },
+        },
+      ]),
+    ]);
+    const events = await collect(
+      runTurn({
+        ctx: context(),
+        client,
+        messages: [{ role: 'user', content: 'go' }],
+        state: createToolSessionState(),
+        deps,
+        signal: new AbortController().signal,
+        requestApproval: async () => 'allow',
+      }),
+    );
+    expect(events).toContainEqual({
+      type: 'usage',
+      turnId: 'turn_1',
+      inputTokens: 1000,
+      // completion_tokens (50) already includes the reasoning breakdown (30); the
+      // frame reports the two as disjoint so the additive consumers charge it once.
+      outputTokens: 20,
+      cachedInputTokens: 400,
+      reasoningOutputTokens: 30,
+    });
+  });
+
+  it('omits the cache and reasoning figures when the provider sends none', async () => {
+    const client = new FakeClient([
+      streamOf([
+        {
+          choices: [{ delta: { content: 'hello' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 10, completion_tokens: 5 },
+        },
+      ]),
+    ]);
+    const events = await collect(
+      runTurn({
+        ctx: context(),
+        client,
+        messages: [{ role: 'user', content: 'go' }],
+        state: createToolSessionState(),
+        deps,
+        signal: new AbortController().signal,
+        requestApproval: async () => 'allow',
+      }),
+    );
+    const usage = events.find((event) => event.type === 'usage');
+    expect(usage).toEqual({
+      type: 'usage',
+      turnId: 'turn_1',
+      inputTokens: 10,
+      outputTokens: 5,
+    });
+  });
+
   it('adds a steer after the tool result and before the next request', async () => {
     const client = new FakeClient([
       streamOf(toolCallPayload(0)),

@@ -207,7 +207,79 @@ describe('read and edit', () => {
     expect(result.isError).toBe(true);
     expect(result.output).toContain('add surrounding context');
   });
+
+  it('extracts numbered lines from a PDF', async () => {
+    await writeFile(join(root, 'doc.pdf'), buildPdf('BT /F1 24 Tf 72 720 Td (Hello PDF) Tj ET'));
+    const state = createToolSessionState();
+    const result = await executeTool('read', { path: 'doc.pdf' }, context(), state, deps);
+    expect(result.isError).toBe(false);
+    expect(result.output).toBe('1: Hello PDF');
+  });
+
+  it('pages through a PDF with offset, limit and the showing note', async () => {
+    const content =
+      'BT /F1 12 Tf 72 720 Td (alpha) Tj ET' +
+      LF +
+      'BT /F1 12 Tf 72 700 Td (beta) Tj ET';
+    await writeFile(join(root, 'doc.pdf'), buildPdf(content));
+    const state = createToolSessionState();
+    const first = await executeTool('read', { path: 'doc.pdf', limit: 1 }, context(), state, deps);
+    expect(first.isError).toBe(false);
+    expect(first.output).toBe('1: alpha' + LF + '[showing lines 1-1 of 2]');
+    const second = await executeTool('read', { path: 'doc.pdf', offset: 2 }, context(), state, deps);
+    expect(second.isError).toBe(false);
+    expect(second.output).toBe('2: beta');
+  });
+
+  it('still fails for a non-PDF binary and for editing a PDF', async () => {
+    await writeFile(join(root, 'img.bin'), Buffer.from([0x00, 0xff, 0x10, 0x80]));
+    const state = createToolSessionState();
+    const binary = await executeTool('read', { path: 'img.bin' }, context(), state, deps);
+    expect(binary.isError).toBe(true);
+    expect(binary.output).toBe('cannot read img.bin: binary or non-UTF-8 file');
+
+    await writeFile(join(root, 'doc.pdf'), buildPdf('BT /F1 24 Tf 72 720 Td (Hello PDF) Tj ET'));
+    await executeTool('read', { path: 'doc.pdf' }, context(), state, deps);
+    const edit = await executeTool(
+      'edit',
+      { path: 'doc.pdf', old_string: 'Hello', new_string: 'Goodbye' },
+      context(),
+      state,
+      deps,
+    );
+    expect(edit.isError).toBe(true);
+    expect(edit.output).toBe('cannot edit doc.pdf: binary or non-UTF-8 file');
+  });
 });
+
+/** Builds a minimal valid one-page PDF around one content stream, ASCII only. */
+function buildPdf(contentStream: string): Buffer {
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    `<< /Length ${contentStream.length} >>${LF}stream${LF}${contentStream}${LF}endstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ];
+  // The binary comment line after the header is the standard PDF marker; it also
+  // makes the bytes fail the UTF-8 decode, which is how a real PDF reaches the
+  // extractor branch.
+  let pdf = '%PDF-1.4' + LF + '%' + String.fromCharCode(0xe2, 0xe3, 0xcf, 0xd3) + LF;
+  const offsets: number[] = [];
+  for (const [index, body] of objects.entries()) {
+    offsets.push(pdf.length);
+    pdf += `${index + 1} 0 obj${LF}${body}${LF}endobj${LF}`;
+  }
+  const xrefStart = pdf.length;
+  pdf += `xref${LF}0 ${objects.length + 1}${LF}`;
+  pdf += '0000000000 65535 f ' + LF;
+  for (const offset of offsets) {
+    pdf += `${String(offset).padStart(10, '0')} 00000 n ` + LF;
+  }
+  pdf += `trailer${LF}<< /Size ${objects.length + 1} /Root 1 0 R >>${LF}`;
+  pdf += `startxref${LF}${xrefStart}${LF}%%EOF${LF}`;
+  return Buffer.from(pdf, 'latin1');
+}
 
 describe('write, glob, and grep', () => {
   it('preserves the existing EOL on write', async () => {
