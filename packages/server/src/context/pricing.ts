@@ -102,7 +102,9 @@ export interface CacheRates {
  * Cache hit and write rates for one turn or a thread total. `excludesCache` follows the
  * same input semantics `estimateCost` documents above: Anthropic reports input already
  * excluding cache reads, the inclusive shape subtracts them. A zero denominator means no
- * cache data at all, which is null, never a zero rate.
+ * cache data at all, which is null, never a zero rate. The caller also gates providers
+ * that report one lump token count to null, since they have no cache data even when the
+ * denominator is above zero.
  */
 export function cacheRates(usage: UsageCounts, excludesCache: boolean): CacheRates {
   const cached = usage.cachedInputTokens ?? 0;

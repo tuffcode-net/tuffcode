@@ -23,7 +23,13 @@ import { createBrainStore } from './brain/store.js';
 import { createBrowserRpcHandlers } from './browser/rpc.js';
 import type { Browser } from './browser/bridge.js';
 import { createCommentHandlers } from './comments/rpc.js';
-import { cacheRates, cacheSavings, estimateCost, type CostSource } from './context/pricing.js';
+import {
+  cacheRates,
+  cacheSavings,
+  estimateCost,
+  type CacheRates,
+  type CostSource,
+} from './context/pricing.js';
 import { createContextHandlers } from './context/rpc.js';
 import { createCouncilHandlers } from './council/rpc.js';
 import type { Council } from './council/types.js';
@@ -117,6 +123,9 @@ interface MethodDefinition {
 }
 
 const definitions: Record<string, MethodDefinition> = methods;
+
+/** The rates a turn with no cache data carries: null, never a fabricated zero. */
+const NO_CACHE_RATES: CacheRates = { hitRate: null, writeRate: null };
 
 /** The provider kind behind a usage row, or null when the id resolves to no kind. */
 function parseProviderKind(id: string): ProviderKind | null {
@@ -261,6 +270,7 @@ export function createRpcHandlers(deps: RpcDeps): RpcHandlers {
     let totalCostUsd = 0;
     let totalHasCost = false;
     let totalExcludesCache = false;
+    let totalReportsCache = false;
     const turns = deps.repos.turnUsage.listByThread(threadId).map((turn, turnIndex) => {
       const counts = {
         inputTokens: turn.inputTokens,
@@ -277,8 +287,19 @@ export function createRpcHandlers(deps: RpcDeps): RpcHandlers {
         deps.repos.providers.get(turn.providerId)?.kind ?? turn.providerId,
       );
       const excludesCache = kind === 'claude' || kind === 'anthropic';
+      // The total's frame comes from the first turn: rows persist thread.providerId, so
+      // a thread keeps one provider and the frame matches every row in practice.
       if (turnIndex === 0) totalExcludesCache = excludesCache;
-      const rates = cacheRates(counts, excludesCache);
+      // A provider that reports one lump token count (acp, opencode) has no cache data
+      // at all, so its rates are null rather than a fabricated zero. The reporters
+      // (claude, codex) can genuinely read zero.
+      const reportsCache =
+        kind === 'claude' ||
+        kind === 'anthropic' ||
+        kind === 'codex' ||
+        kind === 'openai-compatible';
+      if (turnIndex === 0) totalReportsCache = reportsCache;
+      const rates = reportsCache ? cacheRates(counts, excludesCache) : NO_CACHE_RATES;
       // The estimate is read-time only: nothing is written back, so the stored
       // reported/unknown provenance stays and a price update retroactively improves
       // old rows. An unresolved kind or an unknown price keeps the stored cost.
@@ -312,16 +333,18 @@ export function createRpcHandlers(deps: RpcDeps): RpcHandlers {
       };
     });
     const stored = deps.repos.turnUsage.totalByThread(threadId);
-    const totalRates = cacheRates(
-      {
-        inputTokens: stored.inputTokens,
-        cachedInputTokens: stored.cachedInputTokens,
-        cacheWriteInputTokens: stored.cacheWriteInputTokens,
-        outputTokens: stored.outputTokens,
-        reasoningOutputTokens: stored.reasoningOutputTokens,
-      },
-      totalExcludesCache,
-    );
+    const totalRates = totalReportsCache
+      ? cacheRates(
+          {
+            inputTokens: stored.inputTokens,
+            cachedInputTokens: stored.cachedInputTokens,
+            cacheWriteInputTokens: stored.cacheWriteInputTokens,
+            outputTokens: stored.outputTokens,
+            reasoningOutputTokens: stored.reasoningOutputTokens,
+          },
+          totalExcludesCache,
+        )
+      : NO_CACHE_RATES;
     return {
       turns,
       total: {
