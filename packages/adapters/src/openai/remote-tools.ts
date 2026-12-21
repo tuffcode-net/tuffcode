@@ -15,6 +15,7 @@ import {
 } from './tools.js';
 import type { AdapterDeps } from '@tuffcode/contracts';
 import { posixJoin, posixRelative, posixResolveWithin } from '../remote/posix-path.js';
+import { MAX_PDF_BYTES, pdfToReadText } from './read-pdf.js';
 
 /**
  * The six harness tools over one SSH exec port. Every path belongs to the remote
@@ -158,7 +159,16 @@ const remoteReadTool: ToolExecutor = async (args, ctx, state, deps) => {
       const body = read.entries.length === 0 ? '(empty directory)' : read.entries.join(LF);
       return ok(capOutput(`${label} is a directory (${read.entries.length} entries):${LF}${body}`));
     }
-    const text = decodeText(read.bytes);
+    let text = decodeText(read.bytes);
+    // The shared read description advertises PDF text, so the remote executor keeps
+    // the same branch: the bytes are already in hand, only the parser differs.
+    if (text === null && /\.pdf$/i.test(target)) {
+      if (read.bytes.length > MAX_PDF_BYTES) {
+        const megabytes = Math.ceil(read.bytes.length / (1024 * 1024));
+        return fail(`cannot read ${label}: PDF too large (${megabytes} MB)`);
+      }
+      text = await pdfToReadText(read.bytes);
+    }
     if (text === null) return fail(`cannot read ${label}: binary or non-UTF-8 file`);
     state.readSet.set(remoteKey(target), hashBytes(read.bytes));
     const lines = splitLines(text);
@@ -339,7 +349,7 @@ export function remoteGrepFlags(request: {
     flags.push(`--exclude-dir=${dir}`);
   }
   if (!request.caseSensitive) flags.push('-i');
-  if (request.glob !== null) flags.push(`--include=${request.glob}`);
+  if (request.glob !== null) flags.push(shQuote(`--include=${request.glob}`));
   if (request.mode === 'files') flags.push('-l');
   if (request.mode === 'count') flags.push('-c');
   return flags;

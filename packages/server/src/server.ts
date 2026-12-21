@@ -737,7 +737,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
       createTodoHandlers({ todos }),
       createFileHandlers({ repos }),
       createPluginHandlers({ plugins }),
-      createMachineHandlers({ machines: repos.sshMachines, pool: sshPool, secrets }),
+      createMachineHandlers({ machines: repos.sshMachines, pool: sshPool, secrets, logger }),
       ...(options.featureHandlers ?? []),
     ],
   });

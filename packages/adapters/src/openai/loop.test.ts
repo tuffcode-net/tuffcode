@@ -256,7 +256,9 @@ describe('runTurn', () => {
       type: 'usage',
       turnId: 'turn_1',
       inputTokens: 1000,
-      outputTokens: 50,
+      // completion_tokens (50) already includes the reasoning breakdown (30); the
+      // frame reports the two as disjoint so the additive consumers charge it once.
+      outputTokens: 20,
       cachedInputTokens: 400,
       reasoningOutputTokens: 30,
     });

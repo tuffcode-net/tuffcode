@@ -221,6 +221,12 @@ function parseChunk(value: unknown): ChunkDelta | null {
       const details = completionDetails as Record<string, unknown>;
       if (typeof details.reasoning_tokens === 'number') {
         reasoningOutputTokens = details.reasoning_tokens;
+        // completion_tokens already includes the reasoning breakdown, so the output
+        // count reports the two as disjoint and the additive consumers (the pricing
+        // estimate and the UI total) charge it once.
+        if (outputTokens !== undefined) {
+          outputTokens = Math.max(0, outputTokens - details.reasoning_tokens);
+        }
       }
     }
   }

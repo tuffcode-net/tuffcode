@@ -337,6 +337,16 @@ export function createSshPool(options: SshPoolOptions): SshPool {
         fingerprint: outcome.fingerprint,
       });
     }
+    if (machine.platform === null) {
+      // A missed probe left the platform unknown; try once per fresh connect so a
+      // read-only classification never runs on a guessed value.
+      try {
+        const name = await detectPlatform(outcome.client);
+        if (name !== null) machines.setPlatform(machineId, name, now());
+      } catch {
+        // A failed probe keeps the stored platform; the next connect tries again.
+      }
+    }
     connections.set(machineId, outcome.client);
     return { client: outcome.client, machineId };
   }
@@ -352,8 +362,15 @@ export function createSshPool(options: SshPoolOptions): SshPool {
   }
 
   /** Issues the group kill for a stopped command: TERM, then KILL after the grace. */
-  function killGroup(client: Client, pid: number | null): void {
-    if (pid === null) return;
+  function killGroup(machineId: string, client: Client, pid: number | null): void {
+    if (pid === null) {
+      // No TUFFPID marker arrived (a silent or too-slow command start), so there is no
+      // group to kill. Report it instead of leaving the orphan invisible.
+      options.logger.warn('the remote process group could not be killed: no pid was reported', {
+        machineId,
+      });
+      return;
+    }
     void runLine(client, buildKillCommand(pid, 'TERM'), PLATFORM_PROBE_TIMEOUT_MS);
     const killTimer = setTimeout(() => {
       void runLine(client, buildKillCommand(pid, 'KILL'), PLATFORM_PROBE_TIMEOUT_MS);
@@ -452,7 +469,7 @@ export function createSshPool(options: SshPoolOptions): SshPool {
             idleTimer = setTimeout(() => {
               if (finished) return;
               idleStopped = true;
-              killGroup(connection.client, parseRemoteOutput(raw).pid);
+              killGroup(connection.machineId, connection.client, parseRemoteOutput(raw).pid);
               finish();
             }, idleTimeoutMs);
             idleTimer.unref();
@@ -476,14 +493,14 @@ export function createSshPool(options: SshPoolOptions): SshPool {
           const onAbort = () => {
             if (finished) return;
             aborted = true;
-            killGroup(connection.client, parseRemoteOutput(raw).pid);
+            killGroup(connection.machineId, connection.client, parseRemoteOutput(raw).pid);
             finish();
           };
 
           const totalTimer = setTimeout(() => {
             if (finished) return;
             timedOut = true;
-            killGroup(connection.client, parseRemoteOutput(raw).pid);
+            killGroup(connection.machineId, connection.client, parseRemoteOutput(raw).pid);
             finish();
           }, timeoutMs);
           totalTimer.unref();

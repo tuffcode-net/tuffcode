@@ -263,13 +263,28 @@ describe('remote grep tool', () => {
     expect(result.output).toContain('no matches for nothing');
   });
 
-  it('passes -l, -c, --include and -i through the flag head', () => {
+  it('passes -l, -c, --include and -i through the flag head, the glob quoted', () => {
     expect(remoteGrepFlags({ mode: 'files', caseSensitive: false, glob: '*.ts' })).toContain('-l');
     expect(remoteGrepFlags({ mode: 'count', caseSensitive: true, glob: null })).toContain('-c');
     expect(remoteGrepFlags({ mode: 'files', caseSensitive: false, glob: '*.ts' })).toContain('-i');
     expect(remoteGrepFlags({ mode: 'content', caseSensitive: true, glob: '*.md' })).toContain(
-      '--include=*.md',
+      "'--include=*.md'",
     );
+  });
+
+  it('quotes the glob so a hostile glob cannot inject a remote command', () => {
+    const flags = remoteGrepFlags({
+      mode: 'content',
+      caseSensitive: true,
+      glob: '*.ts; touch /tmp/pwned',
+    });
+    expect(flags).toContain("'--include=*.ts; touch /tmp/pwned'");
+    for (const flag of flags) {
+      if (flag.includes('touch /tmp/pwned')) {
+        expect(flag.startsWith("'--include=")).toBe(true);
+        expect(flag.endsWith("'")).toBe(true);
+      }
+    }
   });
 });
 

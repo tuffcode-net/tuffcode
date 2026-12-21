@@ -1,4 +1,6 @@
 import type { Machine } from '@tuffcode/contracts';
+import type { Logger } from '@tuffcode/shared';
+import { toLongPath } from '@tuffcode/shared';
 import { existsSync } from 'node:fs';
 import { conflict, notFound, RpcError } from '../errors.js';
 import type { SshMachinesRepo } from '../db/repos/ssh-machines.js';
@@ -19,6 +21,7 @@ export interface MachineHandlerDeps {
   machines: SshMachinesRepo;
   pool: SshPool;
   secrets: Secrets;
+  logger?: Logger;
 }
 
 interface AddMachineParams {
@@ -79,7 +82,7 @@ function mapSshError(error: unknown, machineId: string): RpcError {
 
 export function createMachineHandlers(deps: MachineHandlerDeps): RpcHandlers {
   const handlers = new Map<string, RpcHandler>();
-  const { machines, pool, secrets } = deps;
+  const { machines, pool, secrets, logger } = deps;
 
   handlers.set(
     'machines.list',
@@ -102,13 +105,15 @@ export function createMachineHandlers(deps: MachineHandlerDeps): RpcHandlers {
     if (params.authMethod === 'key' && (params.keyText ?? params.keyPath ?? '').length === 0) {
       throw new RpcError('bad-request', 'a key machine needs key text or a key path');
     }
+    // A long user path needs the Windows extended-length prefix before any fs call.
+    const keyPath = params.keyPath === undefined ? undefined : toLongPath(params.keyPath);
     if (
       params.authMethod === 'key' &&
       params.keyText === undefined &&
-      params.keyPath !== undefined &&
-      !existsSync(params.keyPath)
+      keyPath !== undefined &&
+      !existsSync(keyPath)
     ) {
-      throw new RpcError('bad-request', `key file does not exist: ${params.keyPath}`);
+      throw new RpcError('bad-request', `key file does not exist: ${keyPath}`);
     }
     // Connect first: a machine row is never saved blind.
     const probe = await pool
@@ -124,7 +129,7 @@ export function createMachineHandlers(deps: MachineHandlerDeps): RpcHandlers {
                 ...(params.passphrase === undefined ? {} : { passphrase: params.passphrase }),
               }
             : {
-                keyPath: params.keyPath,
+                keyPath: keyPath,
                 ...(params.passphrase === undefined ? {} : { passphrase: params.passphrase }),
               }),
       })
@@ -160,7 +165,7 @@ export function createMachineHandlers(deps: MachineHandlerDeps): RpcHandlers {
       authMethod: params.authMethod,
       keySource:
         params.authMethod === 'key' ? (params.keyText !== undefined ? 'text' : 'file') : null,
-      keyPath: params.authMethod === 'key' ? (params.keyPath ?? null) : null,
+      keyPath: params.authMethod === 'key' ? (keyPath ?? null) : null,
       secretRef: id,
       hasPassphrase: (params.passphrase ?? '').length > 0,
       platform: probe.platform,
@@ -203,7 +208,8 @@ export function createMachineHandlers(deps: MachineHandlerDeps): RpcHandlers {
     if (params.port !== undefined) meta.port = params.port;
     if (params.username !== undefined) meta.username = params.username;
     if (params.keyPath !== undefined) {
-      meta.keyPath = params.keyPath.length === 0 ? null : params.keyPath;
+      // A long user path needs the Windows extended-length prefix before any fs call.
+      meta.keyPath = params.keyPath.length === 0 ? null : toLongPath(params.keyPath);
       if (params.keyPath.length === 0) meta.keySource = null;
     }
     if (params.password !== undefined || params.keyText !== undefined || params.passphrase !== undefined) {
@@ -223,6 +229,11 @@ export function createMachineHandlers(deps: MachineHandlerDeps): RpcHandlers {
       );
     }
     machines.updateMeta(machine.id, meta, new Date().toISOString());
+    // A different host invalidates the recorded trust: the fingerprint belongs to the
+    // old host key, so the next connect verifies from scratch.
+    if (params.host !== undefined && params.host !== machine.host) {
+      machines.clearHostKey(machine.id, new Date().toISOString());
+    }
     return machineView(machines, secrets, machine.id);
   });
 
@@ -238,7 +249,14 @@ export function createMachineHandlers(deps: MachineHandlerDeps): RpcHandlers {
     }
     machines.remove(machine.id);
     // Clear the bundle after the row is gone; without a row nothing reads it again.
-    await secrets.set(bundleKey(machine.id), '').catch(() => undefined);
+    try {
+      await secrets.set(bundleKey(machine.id), '');
+    } catch (error) {
+      logger?.warn('the stored credential could not be cleared after the machine was removed', {
+        machineId: machine.id,
+        message: error instanceof Error ? error.message : 'unknown secrets error',
+      });
+    }
     pool.disposeMachine(machine.id);
     return {};
   });
