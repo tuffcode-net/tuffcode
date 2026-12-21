@@ -349,7 +349,7 @@ export function remoteGrepFlags(request: {
     flags.push(`--exclude-dir=${dir}`);
   }
   if (!request.caseSensitive) flags.push('-i');
-  if (request.glob !== null) flags.push(`--include=${request.glob}`);
+  if (request.glob !== null) flags.push(shQuote(`--include=${request.glob}`));
   if (request.mode === 'files') flags.push('-l');
   if (request.mode === 'count') flags.push('-c');
   return flags;

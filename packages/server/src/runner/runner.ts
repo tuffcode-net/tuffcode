@@ -939,6 +939,8 @@ export function createRunner(deps: RunnerDeps): Runner {
           ? {
               remote: {
                 machineId: project.machineId,
+                // The read-only classifier only separates darwin from POSIX; any other
+                // remote OS classifies as linux. A failed probe is retried on connect.
                 platform: machine?.platform === 'darwin' ? 'darwin' : 'linux',
                 label: machine?.label ?? project.name,
               },

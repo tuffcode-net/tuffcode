@@ -30,8 +30,8 @@ import {
   type Eol,
 } from '@tuffcode/shared';
 import { isExtraToolName } from '../extra-tools.js';
-import { scanShellCommand, shellFamiliesFor, type ShellFamily } from './readonly-shell.js';
 import { REMOTE_EXECUTORS } from './remote-tools.js';
+import { scanShellCommand, shellFamiliesFor, type ShellFamily } from './readonly-shell.js';
 import { MAX_PDF_BYTES, pdfToReadText } from './read-pdf.js';
 
 const MAX_OUTPUT = 64 * 1024;
