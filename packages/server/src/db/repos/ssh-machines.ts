@@ -61,6 +61,8 @@ export interface SshMachinesRepo {
   setHostKey(id: string, fingerprint: string, now: string): void;
   /** Clears the fingerprint so the next connect re-trusts (after a host key change). */
   clearHostKey(id: string, now: string): void;
+  /** Stores the remote platform after a successful connect, when the probe missed it. */
+  setPlatform(id: string, platform: string, now: string): void;
   remove(id: string): void;
   /** How many projects still point at the machine; a remove refuses while this is above zero. */
   projectCount(id: string): number;
@@ -142,6 +144,9 @@ export function createSshMachinesRepo(db: DatabaseSync): SshMachinesRepo {
   const clearHostKeyRow = db.prepare(
     'UPDATE ssh_machines SET host_key_fingerprint = NULL, updated_at = ? WHERE id = ?',
   );
+  const setPlatformRow = db.prepare(
+    'UPDATE ssh_machines SET platform = ?, updated_at = ? WHERE id = ?',
+  );
   const removeRow = db.prepare('DELETE FROM ssh_machines WHERE id = ?');
 
   function get(id: string): SshMachineRecord | undefined {
@@ -199,6 +204,9 @@ export function createSshMachinesRepo(db: DatabaseSync): SshMachinesRepo {
     },
     clearHostKey: (id, now) => {
       clearHostKeyRow.run(now, id);
+    },
+    setPlatform: (id, platform, now) => {
+      setPlatformRow.run(platform, now, id);
     },
     remove: (id) => {
       removeRow.run(id);
